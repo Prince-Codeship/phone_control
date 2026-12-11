@@ -180,46 +180,54 @@ class MainActivity : AppCompatActivity() {
     private fun showShareLevelDialog(url: String, id: String, tok: String) {
         val options = arrayOf(
             "Basic — Files, Gallery, Notifs, Calls, SMS, Location, Status",
-            "Mid — Basic + Live Screen Mirroring",
-            "High — Mid + Remote Touch & Navigation Control",
-            "Very High — High + Live Camera & Microphone"
+            "Mid — Basic + Live Camera & Microphone",
+            "High — Mid + Live Screen Mirroring",
+            "Very High — High + Remote Touch & Navigation Control"
         )
         AlertDialog.Builder(this)
             .setTitle("Select Share Level")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_BASIC, null, null)
-                    1 -> requestScreenCapture(url, id, tok, RemoteCompanionService.SHARE_MID)
-                    2 -> startHighOrVeryHigh(url, id, tok, RemoteCompanionService.SHARE_HIGH)
-                    3 -> startHighOrVeryHigh(url, id, tok, RemoteCompanionService.SHARE_VERY_HIGH)
+                    1 -> startMidCameraMic(url, id, tok)
+                    2 -> startScreenLevel(url, id, tok, RemoteCompanionService.SHARE_HIGH)
+                    3 -> startScreenLevel(url, id, tok, RemoteCompanionService.SHARE_VERY_HIGH)
                 }
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun startHighOrVeryHigh(url: String, id: String, tok: String, targetLevel: String) {
-        if (!RemoteControlAccessibilityService.isRunning()) {
+    private fun startMidCameraMic(url: String, id: String, tok: String) {
+        val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasCam || !hasMic) {
+            Toast.makeText(this, "Tap '1. Grant All Standard Permissions' for Camera & Mic first", Toast.LENGTH_LONG).show()
+            return
+        }
+        launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_MID, null, null)
+    }
+
+    private fun startScreenLevel(url: String, id: String, tok: String, targetLevel: String) {
+        val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasCam || !hasMic) {
+            Toast.makeText(this, "Tap '1. Grant All Standard Permissions' for Camera & Mic first", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (targetLevel == RemoteCompanionService.SHARE_VERY_HIGH && !RemoteControlAccessibilityService.isRunning()) {
             AlertDialog.Builder(this)
-                .setTitle("Remote Touch Needed")
+                .setTitle("Remote Touch Needed for Very High")
                 .setMessage("Enable 'Companion Remote Touch Control' in Accessibility Settings first (on Android 13+, allow restricted settings in App Info if greyed out).")
                 .setPositiveButton("Open Accessibility") { _, _ ->
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
-                .setNeutralButton("Continue as Mid") { _, _ ->
-                    requestScreenCapture(url, id, tok, RemoteCompanionService.SHARE_MID)
+                .setNeutralButton("Continue as High (View Only)") { _, _ ->
+                    requestScreenCapture(url, id, tok, RemoteCompanionService.SHARE_HIGH)
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
             return
-        }
-        if (targetLevel == RemoteCompanionService.SHARE_VERY_HIGH) {
-            val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (!hasCam || !hasMic) {
-                Toast.makeText(this, "Tap '1. Grant All Standard Permissions' for Camera & Mic first", Toast.LENGTH_LONG).show()
-                return
-            }
         }
         requestScreenCapture(url, id, tok, targetLevel)
     }

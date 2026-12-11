@@ -44,7 +44,7 @@ class ScreenMirrorManager(
 
         val srcWidth = metrics.widthPixels.coerceAtLeast(1)
         val srcHeight = metrics.heightPixels.coerceAtLeast(1)
-        val targetWidth = 480
+        val targetWidth = 420
         val targetHeight = (srcHeight * targetWidth / srcWidth).coerceAtLeast(1)
         val density = metrics.densityDpi
 
@@ -71,7 +71,7 @@ class ScreenMirrorManager(
             try {
                 if (!isStreaming) return@setOnImageAvailableListener
                 val now = System.currentTimeMillis()
-                if (now - lastFrameMs < 65) { // ~15 FPS for smooth, low-latency sync
+                if (now - lastFrameMs < 100) { // ~10 FPS stable rate to prevent broken pipe on mobile/cloud relays
                     return@setOnImageAvailableListener
                 }
                 lastFrameMs = now
@@ -92,7 +92,7 @@ class ScreenMirrorManager(
                 if (cropped !== bitmap) bitmap.recycle()
 
                 val out = ByteArrayOutputStream()
-                cropped.compress(Bitmap.CompressFormat.JPEG, 50, out)
+                cropped.compress(Bitmap.CompressFormat.JPEG, 45, out)
                 cropped.recycle()
 
                 val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)

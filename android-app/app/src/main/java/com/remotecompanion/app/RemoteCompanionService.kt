@@ -37,11 +37,13 @@ class RemoteCompanionService : Service() {
 
     private val worker = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val sendLock = Any()
     private var wakeLock: PowerManager.WakeLock? = null
     private var screenMirrorManager: ScreenMirrorManager? = null
     private var cameraMicManager: CameraMicManager? = null
 
     private var webSocket: WebSocket? = null
+    private var reconnectScheduled = false
     private var shouldRun = false
     private var relayUrl = ""
     private var deviceId = ""
@@ -79,8 +81,8 @@ class RemoteCompanionService : Service() {
         val projData: Intent? = intent?.getParcelableExtra(EXTRA_PROJECTION_DATA)
         val hasProjection = projResultCode == Activity.RESULT_OK && projData != null
 
-        // If booted/restarted without projection token, downgrade cleanly to basic
-        if ((shareLevel == SHARE_MID || shareLevel == SHARE_HIGH || shareLevel == SHARE_VERY_HIGH) && !hasProjection) {
+        // If booted/restarted without projection token, downgrade high/very_high cleanly to mid or basic
+        if ((shareLevel == SHARE_HIGH || shareLevel == SHARE_VERY_HIGH) && !hasProjection) {
             shareLevel = SHARE_BASIC
         }
 
@@ -115,7 +117,9 @@ class RemoteCompanionService : Service() {
             if (hasProjection) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && shareLevel == SHARE_VERY_HIGH) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                (shareLevel == SHARE_MID || shareLevel == SHARE_HIGH || shareLevel == SHARE_VERY_HIGH)
+            ) {
                 val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasCam) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -142,46 +146,40 @@ class RemoteCompanionService : Service() {
         cameraMicManager = CameraMicManager(
             this,
             onCameraFrame = { b64, facing ->
-                val ws = webSocket ?: return@CameraMicManager
-                if (ws.queueSize() > 512 * 1024) return@CameraMicManager
                 val frame = JSONObject().apply {
                     put("type", "camera_frame")
                     put("dataBase64", b64)
                     put("facing", facing)
                 }
-                ws.send(frame.toString())
+                safeSend(frame.toString(), isMediaFrame = true)
             },
             onMicChunk = { b64, sampleRate ->
-                val ws = webSocket ?: return@CameraMicManager
-                if (ws.queueSize() > 512 * 1024) return@CameraMicManager
                 val chunk = JSONObject().apply {
                     put("type", "mic_chunk")
                     put("dataBase64", b64)
                     put("sampleRate", sampleRate)
                 }
-                ws.send(chunk.toString())
+                safeSend(chunk.toString(), isMediaFrame = true)
             },
             onError = { errMsg ->
                 val err = JSONObject().apply {
                     put("type", "error")
                     put("message", errMsg)
                 }
-                webSocket?.send(err.toString())
+                safeSend(err.toString())
             }
         )
 
         screenMirrorManager?.stop()
         if (hasProjection && projData != null) {
             val mgr = ScreenMirrorManager(this) { b64, w, h ->
-                val ws = webSocket ?: return@ScreenMirrorManager
-                if (ws.queueSize() > 512 * 1024) return@ScreenMirrorManager
                 val frame = JSONObject().apply {
                     put("type", "screen_frame")
                     put("dataBase64", b64)
                     put("width", w)
                     put("height", h)
                 }
-                ws.send(frame.toString())
+                safeSend(frame.toString(), isMediaFrame = true)
             }
             mgr.start(projResultCode, projData)
             screenMirrorManager = mgr
@@ -191,8 +189,20 @@ class RemoteCompanionService : Service() {
         return START_STICKY
     }
 
+    private fun safeSend(text: String, isMediaFrame: Boolean = false) {
+        synchronized(sendLock) {
+            val ws = webSocket ?: return
+            if (isMediaFrame && ws.queueSize() > 256 * 1024) return
+            try {
+                ws.send(text)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun connectWebSocket() {
         if (!shouldRun) return
+        reconnectScheduled = false
         webSocket?.cancel()
 
         val request = Request.Builder().url(relayUrl).build()
@@ -204,13 +214,13 @@ class RemoteCompanionService : Service() {
                     put("deviceId", deviceId)
                     put("token", token)
                 }
-                ws.send(auth.toString())
+                safeSend(auth.toString())
                 updateStatus("Connected ($shareLevel) • $deviceId")
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
                 worker.execute {
-                    handleCommand(ws, text)
+                    handleCommand(text)
                 }
             }
 
@@ -219,18 +229,19 @@ class RemoteCompanionService : Service() {
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                scheduleReconnect("Connection error: ${t.message ?: "retrying"}")
+                scheduleReconnect("Reconnecting (${t.message ?: "network"})")
             }
         })
     }
 
     private fun scheduleReconnect(status: String) {
         updateStatus(status)
-        if (!shouldRun) return
-        mainHandler.postDelayed({ connectWebSocket() }, 5_000)
+        if (!shouldRun || reconnectScheduled) return
+        reconnectScheduled = true
+        mainHandler.postDelayed({ connectWebSocket() }, 2_000)
     }
 
-    private fun handleCommand(ws: WebSocket, raw: String) {
+    private fun handleCommand(raw: String) {
         val msg = try {
             JSONObject(raw)
         } catch (_: Exception) {
@@ -292,15 +303,15 @@ class RemoteCompanionService : Service() {
 
         if (reply != null) {
             if (requestId.isNotEmpty()) reply.put("requestId", requestId)
-            ws.send(reply.toString())
+            safeSend(reply.toString())
         }
     }
 
     private fun handleStartCamera(facing: String): JSONObject {
-        if (shareLevel != SHARE_VERY_HIGH) {
+        if (shareLevel == SHARE_BASIC) {
             return JSONObject().apply {
                 put("type", "error")
-                put("message", "Camera streaming requires Very High share level on phone")
+                put("message", "Camera streaming requires Mid, High, or Very High level on phone")
             }
         }
         cameraMicManager?.startCamera(facing)
@@ -313,10 +324,10 @@ class RemoteCompanionService : Service() {
     }
 
     private fun handleStartMic(): JSONObject {
-        if (shareLevel != SHARE_VERY_HIGH) {
+        if (shareLevel == SHARE_BASIC) {
             return JSONObject().apply {
                 put("type", "error")
-                put("message", "Microphone streaming requires Very High share level on phone")
+                put("message", "Microphone streaming requires Mid, High, or Very High level on phone")
             }
         }
         cameraMicManager?.startMic()
@@ -328,10 +339,10 @@ class RemoteCompanionService : Service() {
     }
 
     private fun handleRemoteTap(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_HIGH && shareLevel != SHARE_VERY_HIGH) {
+        if (shareLevel != SHARE_VERY_HIGH) {
             return JSONObject().apply {
                 put("type", "error")
-                put("message", "Remote touch requires High or Very High share level on phone")
+                put("message", "Remote touch requires Very High share level on phone")
             }
         }
         val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
@@ -343,7 +354,7 @@ class RemoteCompanionService : Service() {
     }
 
     private fun handleRemoteSwipe(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_HIGH && shareLevel != SHARE_VERY_HIGH) return null
+        if (shareLevel != SHARE_VERY_HIGH) return null
         val svc = RemoteControlAccessibilityService.getInstance() ?: return null
         svc.performSwipe(
             msg.optDouble("x1", 0.5),
@@ -356,10 +367,10 @@ class RemoteCompanionService : Service() {
     }
 
     private fun handleRemoteNav(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_HIGH && shareLevel != SHARE_VERY_HIGH) {
+        if (shareLevel != SHARE_VERY_HIGH) {
             return JSONObject().apply {
                 put("type", "error")
-                put("message", "Remote navigation requires High or Very High share level on phone")
+                put("message", "Remote navigation requires Very High share level on phone")
             }
         }
         val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
@@ -504,7 +515,7 @@ class RemoteCompanionService : Service() {
                 put("type", "notification_event")
                 put("item", item)
             }
-            svc.webSocket?.send(payload.toString())
+            svc.safeSend(payload.toString())
         }
 
         fun sendCallLogEvent(item: JSONObject) {
@@ -513,7 +524,7 @@ class RemoteCompanionService : Service() {
                 put("type", "call_log_event")
                 put("item", item)
             }
-            svc.webSocket?.send(payload.toString())
+            svc.safeSend(payload.toString())
         }
 
         fun sendSmsEvent(item: JSONObject) {
@@ -522,7 +533,7 @@ class RemoteCompanionService : Service() {
                 put("type", "sms_event")
                 put("item", item)
             }
-            svc.webSocket?.send(payload.toString())
+            svc.safeSend(payload.toString())
         }
 
         fun sendActivityEvent(item: JSONObject) {
@@ -531,7 +542,7 @@ class RemoteCompanionService : Service() {
                 put("type", "activity_event")
                 put("item", item)
             }
-            svc.webSocket?.send(payload.toString())
+            svc.safeSend(payload.toString())
         }
     }
 }

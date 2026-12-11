@@ -108,6 +108,38 @@ function triggerBase64Download(base64: string, filename: string, mimeType: strin
   URL.revokeObjectURL(url);
 }
 
+interface SessionCache {
+  deviceInfo?: DeviceInfo | null;
+  activityLogs?: ActivityLogEntry[];
+  notifications?: PhoneNotification[];
+  callLogs?: CallLogEntry[];
+  smsList?: SmsEntry[];
+  contacts?: ContactEntry[];
+  location?: PhoneLocation | null;
+  calendarEvents?: CalendarEvent[];
+  installedApps?: InstalledApp[];
+  files?: FileEntry[];
+  currentPath?: string;
+}
+
+function readCache(deviceId: string): SessionCache {
+  try {
+    const raw = localStorage.getItem(`mrc_cache_${deviceId}`);
+    return raw ? (JSON.parse(raw) as SessionCache) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCache(deviceId: string, patch: Partial<SessionCache>): void {
+  try {
+    const prev = readCache(deviceId);
+    localStorage.setItem(`mrc_cache_${deviceId}`, JSON.stringify({ ...prev, ...patch }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export default function App() {
   const [relayUrl, setRelayUrl] = useState(
     () => localStorage.getItem('mrc_relay') || 'wss://phone-control-fn58.onrender.com'
@@ -119,9 +151,12 @@ export default function App() {
     () => localStorage.getItem('mrc_token') || '24273114'
   );
 
+  const initialId = localStorage.getItem('mrc_deviceId') || 'my-phone';
+  const initialCache = useMemo(() => readCache(initialId), [initialId]);
+
   const [relayConnected, setRelayConnected] = useState(false);
   const [deviceOnline, setDeviceOnline] = useState(false);
-  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(initialCache.deviceInfo ?? null);
   const [showSettings, setShowSettings] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -147,12 +182,14 @@ export default function App() {
   const nextPlayTimeRef = useRef<number>(0);
 
   // Activity Terminal state
-  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(
+    initialCache.activityLogs ?? []
+  );
   const [activityFilter, setActivityFilter] = useState<string>('all');
 
   // Storage state
-  const [currentPath, setCurrentPath] = useState(STORAGE_ROOT);
-  const [files, setFiles] = useState<FileEntry[]>([]);
+  const [currentPath, setCurrentPath] = useState(initialCache.currentPath ?? STORAGE_ROOT);
+  const [files, setFiles] = useState<FileEntry[]>(initialCache.files ?? []);
   const [fileSearch, setFileSearch] = useState('');
   const [loadingFiles, setLoadingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -171,39 +208,47 @@ export default function App() {
   } | null>(null);
 
   // Notifications state
-  const [notifications, setNotifications] = useState<PhoneNotification[]>([]);
+  const [notifications, setNotifications] = useState<PhoneNotification[]>(
+    initialCache.notifications ?? []
+  );
   const [notifSearch, setNotifSearch] = useState('');
 
   // Location state
-  const [location, setLocation] = useState<PhoneLocation | null>(null);
+  const [location, setLocation] = useState<PhoneLocation | null>(initialCache.location ?? null);
   const [loadingLocation, setLoadingLocation] = useState(false);
   const [liveLocation, setLiveLocation] = useState(true);
 
   // Call logs state
-  const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
+  const [callLogs, setCallLogs] = useState<CallLogEntry[]>(initialCache.callLogs ?? []);
   const [callSearch, setCallSearch] = useState('');
   const [loadingCalls, setLoadingCalls] = useState(false);
 
   // SMS state
-  const [smsList, setSmsList] = useState<SmsEntry[]>([]);
+  const [smsList, setSmsList] = useState<SmsEntry[]>(initialCache.smsList ?? []);
   const [smsSearch, setSmsSearch] = useState('');
   const [smsTo, setSmsTo] = useState('');
   const [smsBody, setSmsBody] = useState('');
   const [loadingSms, setLoadingSms] = useState(false);
 
   // Contacts state
-  const [contacts, setContacts] = useState<ContactEntry[]>([]);
+  const [contacts, setContacts] = useState<ContactEntry[]>(initialCache.contacts ?? []);
   const [contactSearch, setContactSearch] = useState('');
   const [loadingContacts, setLoadingContacts] = useState(false);
 
   // Tools / Calendar / Apps state
-  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
-  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(
+    initialCache.calendarEvents ?? []
+  );
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>(
+    initialCache.installedApps ?? []
+  );
   const [clipText, setClipText] = useState('');
   const [openUrlInput, setOpenUrlInput] = useState('');
   const [isRinging, setIsRinging] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const wantConnectedRef = useRef(false);
+  const reconnectTimerRef = useRef<number | null>(null);
 
   const sendCmd = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -306,11 +351,15 @@ export default function App() {
   }, []);
 
   const disconnect = useCallback(() => {
+    wantConnectedRef.current = false;
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
     wsRef.current?.close();
     wsRef.current = null;
     setRelayConnected(false);
     setDeviceOnline(false);
-    setDeviceInfo(null);
     setScreenFrame(null);
     setShowSettings(true);
   }, []);
@@ -318,11 +367,17 @@ export default function App() {
   const connect = useCallback(
     (e?: React.FormEvent) => {
       e?.preventDefault();
-      disconnect();
+      if (reconnectTimerRef.current !== null) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      wsRef.current?.close();
+      wantConnectedRef.current = true;
       setErrorMsg(null);
 
+      const trimmedId = deviceId.trim();
       localStorage.setItem('mrc_relay', relayUrl);
-      localStorage.setItem('mrc_deviceId', deviceId);
+      localStorage.setItem('mrc_deviceId', trimmedId);
       localStorage.setItem('mrc_token', token);
 
       const ws = new WebSocket(relayUrl.trim());
@@ -369,6 +424,7 @@ export default function App() {
           case 'device_info':
             setDeviceInfo(msg);
             setIsRinging(msg.isRinging);
+            writeCache(deviceId.trim(), { deviceInfo: msg });
             break;
           case 'error':
             setErrorMsg(msg.message);
@@ -383,6 +439,7 @@ export default function App() {
             setCurrentPath(msg.path);
             setFiles(msg.entries);
             setLoadingFiles(false);
+            writeCache(deviceId.trim(), { currentPath: msg.path, files: msg.entries });
             break;
           case 'file_data':
             triggerBase64Download(msg.dataBase64, msg.name, msg.mimeType);
@@ -423,33 +480,51 @@ export default function App() {
             break;
           case 'notifications_history':
             setNotifications(msg.items);
+            writeCache(deviceId.trim(), { notifications: msg.items });
             break;
           case 'notification_event':
-            setNotifications((prev) => [msg.item, ...prev].slice(0, 200));
+            setNotifications((prev) => {
+              const next = [msg.item, ...prev].slice(0, 200);
+              writeCache(deviceId.trim(), { notifications: next });
+              return next;
+            });
             break;
-          case 'location_data':
-            setLocation({
+          case 'location_data': {
+            const loc = {
               latitude: msg.latitude,
               longitude: msg.longitude,
               accuracy: msg.accuracy,
               provider: msg.provider,
               timestamp: msg.timestamp,
-            });
+            };
+            setLocation(loc);
             setLoadingLocation(false);
+            writeCache(deviceId.trim(), { location: loc });
             break;
+          }
           case 'call_logs_history':
             setCallLogs(msg.items);
             setLoadingCalls(false);
+            writeCache(deviceId.trim(), { callLogs: msg.items });
             break;
           case 'call_log_event':
-            setCallLogs((prev) => [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 200));
+            setCallLogs((prev) => {
+              const next = [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 200);
+              writeCache(deviceId.trim(), { callLogs: next });
+              return next;
+            });
             break;
           case 'sms_history':
             setSmsList(msg.items);
             setLoadingSms(false);
+            writeCache(deviceId.trim(), { smsList: msg.items });
             break;
           case 'sms_event':
-            setSmsList((prev) => [msg.item, ...prev].slice(0, 200));
+            setSmsList((prev) => {
+              const next = [msg.item, ...prev].slice(0, 200);
+              writeCache(deviceId.trim(), { smsList: next });
+              return next;
+            });
             break;
           case 'sms_sent_ack':
             if (msg.ok) {
@@ -470,12 +545,15 @@ export default function App() {
           case 'contacts_list':
             setContacts(msg.items);
             setLoadingContacts(false);
+            writeCache(deviceId.trim(), { contacts: msg.items });
             break;
           case 'calendar_list':
             setCalendarEvents(msg.items);
+            writeCache(deviceId.trim(), { calendarEvents: msg.items });
             break;
           case 'apps_list':
             setInstalledApps(msg.items);
+            writeCache(deviceId.trim(), { installedApps: msg.items });
             break;
           case 'ring_ack':
             setIsRinging(msg.ringing);
@@ -513,9 +591,14 @@ export default function App() {
             break;
           case 'activity_logs_history':
             setActivityLogs(msg.items);
+            writeCache(deviceId.trim(), { activityLogs: msg.items });
             break;
           case 'activity_event':
-            setActivityLogs((prev) => [msg.item, ...prev].slice(0, 250));
+            setActivityLogs((prev) => {
+              const next = [msg.item, ...prev].slice(0, 250);
+              writeCache(deviceId.trim(), { activityLogs: next });
+              return next;
+            });
             break;
         }
       };
@@ -523,28 +606,35 @@ export default function App() {
       ws.onclose = () => {
         setRelayConnected(false);
         setDeviceOnline(false);
+        if (wantConnectedRef.current && reconnectTimerRef.current === null) {
+          reconnectTimerRef.current = window.setTimeout(() => {
+            reconnectTimerRef.current = null;
+            connect();
+          }, 3000);
+        }
       };
 
       ws.onerror = () => {
-        setErrorMsg('WebSocket connection error. Check Relay URL.');
+        setErrorMsg('WebSocket connection error. Retrying...');
       };
     },
-    [currentPath, deviceId, disconnect, refreshFiles, relayUrl, token]
+    [currentPath, deviceId, playPcmChunk, refreshFiles, relayUrl, token]
   );
 
+  // Auto-fetch all session data once phone comes online so no manual refresh is needed
   useEffect(() => {
     if (!relayConnected || !deviceOnline) return;
-    if (activeTab === 'terminal') refreshActivityLogs();
-    else if (activeTab === 'gallery') refreshGallery();
-    else if (activeTab === 'storage') refreshFiles(currentPath);
-    else if (activeTab === 'notifications') refreshNotifications();
-    else if (activeTab === 'calls') refreshCallLogs();
-    else if (activeTab === 'sms') refreshSms();
-    else if (activeTab === 'contacts') refreshContacts();
-    else if (activeTab === 'tools') refreshTools();
-    else if (activeTab === 'location' && !location) refreshLocation();
+    refreshTools();
+    refreshActivityLogs();
+    refreshNotifications();
+    refreshCallLogs();
+    refreshSms();
+    refreshContacts();
+    refreshLocation();
+    refreshFiles(currentPath);
+    refreshGallery();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [relayConnected, deviceOnline, activeTab]);
+  }, [relayConnected, deviceOnline]);
 
   useEffect(() => {
     const fpsTimer = setInterval(() => {
@@ -602,7 +692,7 @@ export default function App() {
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (!start) return;
-    if (!interactMode || (deviceInfo?.shareLevel !== 'high' && deviceInfo?.shareLevel !== 'very_high')) {
+    if (!interactMode || deviceInfo?.shareLevel !== 'very_high') {
       return;
     }
 
@@ -700,7 +790,9 @@ export default function App() {
     return activityLogs.filter((a) => a.category === activityFilter);
   }, [activityFilter, activityLogs]);
 
-  const canTouch = deviceInfo?.shareLevel === 'high' || deviceInfo?.shareLevel === 'very_high';
+  const canCameraMic = deviceInfo ? deviceInfo.shareLevel !== 'basic' : false;
+  const canScreen = deviceInfo?.shareLevel === 'high' || deviceInfo?.shareLevel === 'very_high';
+  const canTouch = deviceInfo?.shareLevel === 'very_high';
 
   return (
     <div className="layout">
@@ -1055,13 +1147,13 @@ export default function App() {
                 </div>
               </div>
 
-              {deviceInfo?.shareLevel !== 'very_high' ? (
+              {!canCameraMic ? (
                 <div className="empty-card">
                   <Camera size={36} />
-                  <strong style={{ color: 'var(--text)' }}>Very High Mode Required</strong>
+                  <strong style={{ color: 'var(--text)' }}>Mid, High, or Very High Mode Required</strong>
                   <span>
-                    On your phone, tap Start Service and choose <strong>Very High</strong> to enable
-                    on-demand Camera and Microphone streaming.
+                    On your phone, tap Start Service and choose <strong>Mid</strong> (or higher) to
+                    enable on-demand Camera and Microphone streaming.
                   </span>
                 </div>
               ) : !cameraFrame ? (
@@ -1099,7 +1191,7 @@ export default function App() {
                       <span className="dot" /> {screenFps} FPS
                     </span>
                   )}
-                  {deviceInfo?.shareLevel !== 'basic' && (
+                  {canScreen && (
                     screenStreaming ? (
                       <button
                         className="secondary"
@@ -1167,13 +1259,13 @@ export default function App() {
                 <div className="empty-card">
                   <Monitor size={36} />
                   <strong style={{ color: 'var(--text)' }}>
-                    {deviceInfo?.shareLevel === 'basic'
-                      ? 'Screen Mirroring is off in Basic Mode'
+                    {!canScreen
+                      ? 'Screen Mirroring requires High or Very High Mode'
                       : 'Waiting for screen frames...'}
                   </strong>
                   <span>
-                    On your phone, tap Start Service and choose <strong>Mid</strong> (Screen
-                    Mirroring) or <strong>High / Very High</strong> (Mirroring + Remote Touch).
+                    On your phone, tap Start Service and choose <strong>High</strong> (Screen
+                    Mirroring) or <strong>Very High</strong> (Screen Mirroring + Remote Touch).
                   </span>
                 </div>
               ) : (

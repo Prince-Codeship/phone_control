@@ -67,6 +67,15 @@ const wss = new WebSocketServer({
   maxPayload: 32 * 1024 * 1024, // 32 MB for file & media transfers
 });
 
+// Keep Render/proxy WebSocket connections alive with a 20s heartbeat
+setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.ping();
+    }
+  }
+}, 20_000);
+
 wss.on('connection', (ws) => {
   const authTimeout = setTimeout(() => {
     if (!socketMeta.has(ws)) {
