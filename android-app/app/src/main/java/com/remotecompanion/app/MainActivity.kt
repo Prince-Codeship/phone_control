@@ -11,8 +11,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.text.InputType
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +35,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingUrl = ""
     private var pendingId = ""
     private var pendingToken = ""
+    private var isUnlocked = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -65,6 +69,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        val rootView = findViewById<ScrollView>(R.id.mainScrollView)
+        rootView.visibility = View.INVISIBLE
+        promptAppPin(rootView)
 
         statusText = findViewById(R.id.statusText)
         permSummaryText = findViewById(R.id.permSummaryText)
@@ -270,5 +278,38 @@ class MainActivity : AppCompatActivity() {
             "Files:${flag(filesOk)} Notif:${flag(notifOk)} Touch:${flag(touchOk)} Cam:${flag(camOk)} Mic:${flag(micOk)}"
     }
 
+    private fun promptAppPin(rootView: View) {
+        if (isUnlocked) {
+            rootView.visibility = View.VISIBLE
+            return
+        }
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "Enter PIN"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Companion Locked")
+            .setMessage("Enter PIN to open Companion")
+            .setView(input)
+            .setCancelable(false)
+            .setPositiveButton("Unlock") { _, _ ->
+                if (input.text.toString().trim() == APP_PIN) {
+                    isUnlocked = true
+                    rootView.visibility = View.VISIBLE
+                } else {
+                    Toast.makeText(this, "Incorrect PIN", Toast.LENGTH_SHORT).show()
+                    promptAppPin(rootView)
+                }
+            }
+            .setNegativeButton("Exit") { _, _ ->
+                finish()
+            }
+            .show()
+    }
+
     private fun flag(ok: Boolean) = if (ok) "OK" else "No"
+
+    companion object {
+        private const val APP_PIN = "24273114"
+    }
 }
