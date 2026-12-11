@@ -3,6 +3,7 @@ import {
   BatteryCharging,
   Bell,
   Calendar,
+  Camera,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -15,6 +16,8 @@ import {
   Image as ImageIcon,
   MapPin,
   MessageSquare,
+  Mic,
+  MicOff,
   Monitor,
   Phone,
   PhoneIncoming,
@@ -25,6 +28,8 @@ import {
   Send,
   Settings,
   Smartphone,
+  SwitchCamera,
+  Terminal,
   Upload,
   Users,
   Video,
@@ -32,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActivityLogEntry,
   CalendarEvent,
   CallLogEntry,
   ContactEntry,
@@ -46,7 +52,9 @@ import type {
 } from './types';
 
 type Tab =
+  | 'terminal'
   | 'screen'
+  | 'camera'
   | 'gallery'
   | 'storage'
   | 'notifications'
@@ -117,11 +125,23 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<Tab>('gallery');
+  const [activeTab, setActiveTab] = useState<Tab>('terminal');
 
   // Screen mirroring state
   const [screenFrame, setScreenFrame] = useState<string | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+
+  // Camera & Mic state
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'back' | 'front'>('back');
+  const [cameraFrame, setCameraFrame] = useState<string | null>(null);
+  const [micActive, setMicActive] = useState(false);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const nextPlayTimeRef = useRef<number>(0);
+
+  // Activity Terminal state
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
+  const [activityFilter, setActivityFilter] = useState<string>('all');
 
   // Storage state
   const [currentPath, setCurrentPath] = useState(STORAGE_ROOT);
@@ -229,6 +249,50 @@ export default function App() {
     sendCmd({ type: 'get_calendar' });
     sendCmd({ type: 'get_apps' });
   }, [sendCmd]);
+
+  const refreshActivityLogs = useCallback(() => {
+    sendCmd({ type: 'get_activity_logs' });
+  }, [sendCmd]);
+
+  const playPcmChunk = useCallback((base64: string, sampleRate: number) => {
+    try {
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioContext({ sampleRate });
+        nextPlayTimeRef.current = audioCtxRef.current.currentTime;
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      const bin = atob(base64);
+      const samples = Math.floor(bin.length / 2);
+      if (samples === 0) return;
+
+      const floatBuf = new Float32Array(samples);
+      for (let i = 0; i < samples; i++) {
+        const lo = bin.charCodeAt(i * 2);
+        const hi = bin.charCodeAt(i * 2 + 1);
+        let val = (hi << 8) | lo;
+        if (val >= 0x8000) val -= 0x10000;
+        floatBuf[i] = val / 32768;
+      }
+
+      const audioBuf = ctx.createBuffer(1, samples, sampleRate);
+      audioBuf.copyToChannel(floatBuf, 0);
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(ctx.destination);
+
+      const now = ctx.currentTime;
+      if (nextPlayTimeRef.current < now) {
+        nextPlayTimeRef.current = now + 0.04;
+      }
+      src.start(nextPlayTimeRef.current);
+      nextPlayTimeRef.current += audioBuf.duration;
+    } catch {
+      // Ignore audio decode glitches
+    }
+  }, []);
 
   const disconnect = useCallback(() => {
     wsRef.current?.close();
@@ -416,6 +480,27 @@ export default function App() {
           case 'screen_frame':
             setScreenFrame(msg.dataBase64);
             break;
+          case 'camera_frame':
+            setCameraFrame(msg.dataBase64);
+            setCameraActive(true);
+            break;
+          case 'mic_chunk':
+            setMicActive(true);
+            playPcmChunk(msg.dataBase64, msg.sampleRate);
+            break;
+          case 'camera_state':
+            setCameraActive(msg.active);
+            if (!msg.active) setCameraFrame(null);
+            break;
+          case 'mic_state':
+            setMicActive(msg.active);
+            break;
+          case 'activity_logs_history':
+            setActivityLogs(msg.items);
+            break;
+          case 'activity_event':
+            setActivityLogs((prev) => [msg.item, ...prev].slice(0, 250));
+            break;
         }
       };
 
@@ -433,7 +518,8 @@ export default function App() {
 
   useEffect(() => {
     if (!relayConnected || !deviceOnline) return;
-    if (activeTab === 'gallery') refreshGallery();
+    if (activeTab === 'terminal') refreshActivityLogs();
+    else if (activeTab === 'gallery') refreshGallery();
     else if (activeTab === 'storage') refreshFiles(currentPath);
     else if (activeTab === 'notifications') refreshNotifications();
     else if (activeTab === 'calls') refreshCallLogs();
@@ -492,7 +578,7 @@ export default function App() {
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (!start) return;
-    if (deviceInfo?.shareLevel !== 'high') return;
+    if (deviceInfo?.shareLevel !== 'high' && deviceInfo?.shareLevel !== 'very_high') return;
 
     const rect = e.currentTarget.getBoundingClientRect();
     const endX = (e.clientX - rect.left) / rect.width;
@@ -581,6 +667,13 @@ export default function App() {
     );
   }, [contactSearch, contacts]);
 
+  const filteredActivity = useMemo(() => {
+    if (activityFilter === 'all') return activityLogs;
+    return activityLogs.filter((a) => a.category === activityFilter);
+  }, [activityFilter, activityLogs]);
+
+  const canTouch = deviceInfo?.shareLevel === 'high' || deviceInfo?.shareLevel === 'very_high';
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -592,15 +685,55 @@ export default function App() {
         </div>
 
         <nav className="nav-list">
+          <div className="nav-section">Monitoring</div>
+          <button
+            className={`nav-item ${activeTab === 'terminal' ? 'active' : ''}`}
+            onClick={() => setActiveTab('terminal')}
+          >
+            <span className="nav-item-left">
+              <Terminal size={17} /> Activity Terminal
+            </span>
+            {activityLogs.length > 0 && <span className="nav-count">{activityLogs.length}</span>}
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'location' ? 'active' : ''}`}
+            onClick={() => setActiveTab('location')}
+          >
+            <span className="nav-item-left">
+              <MapPin size={17} /> Live Map
+            </span>
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'tools' ? 'active' : ''}`}
+            onClick={() => setActiveTab('tools')}
+          >
+            <span className="nav-item-left">
+              <BatteryCharging size={17} /> Device &amp; Tools
+            </span>
+          </button>
+
+          <div className="nav-section">Remote Control</div>
           <button
             className={`nav-item ${activeTab === 'screen' ? 'active' : ''}`}
             onClick={() => setActiveTab('screen')}
           >
             <span className="nav-item-left">
-              <Monitor size={17} /> Screen &amp; Control
+              <Monitor size={17} /> Screen &amp; Touch
             </span>
           </button>
 
+          <button
+            className={`nav-item ${activeTab === 'camera' ? 'active' : ''}`}
+            onClick={() => setActiveTab('camera')}
+          >
+            <span className="nav-item-left">
+              <Camera size={17} /> Camera &amp; Mic
+            </span>
+          </button>
+
+          <div className="nav-section">Data &amp; Messages</div>
           <button
             className={`nav-item ${activeTab === 'gallery' ? 'active' : ''}`}
             onClick={() => setActiveTab('gallery')}
@@ -659,24 +792,6 @@ export default function App() {
           >
             <span className="nav-item-left">
               <Users size={17} /> Contacts
-            </span>
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'location' ? 'active' : ''}`}
-            onClick={() => setActiveTab('location')}
-          >
-            <span className="nav-item-left">
-              <MapPin size={17} /> Location
-            </span>
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'tools' ? 'active' : ''}`}
-            onClick={() => setActiveTab('tools')}
-          >
-            <span className="nav-item-left">
-              <BatteryCharging size={17} /> Device &amp; Tools
             </span>
           </button>
         </nav>
@@ -803,13 +918,141 @@ export default function App() {
                   : 'Verify your Relay URL, Device ID, and Token above, then click Connect.'}
               </span>
             </div>
+          ) : activeTab === 'terminal' ? (
+            <>
+              <div className="section-header">
+                <h2 className="section-title">Live Activity Terminal ({filteredActivity.length})</h2>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="secondary" onClick={() => setActivityLogs([])}>
+                    Clear
+                  </button>
+                  <button className="secondary" onClick={refreshActivityLogs}>
+                    <RefreshCw size={15} /> Sync Logs
+                  </button>
+                </div>
+              </div>
+
+              <div className="chip-group">
+                {['all', 'screen', 'app', 'motion', 'call', 'power', 'camera', 'mic', 'system'].map((cat) => (
+                  <button
+                    key={cat}
+                    className={`chip ${activityFilter === cat ? 'active' : ''}`}
+                    onClick={() => setActivityFilter(cat)}
+                  >
+                    {cat.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+
+              <div className="terminal-box">
+                {filteredActivity.length === 0 ? (
+                  <span style={{ color: '#6b7690' }}>
+                    Waiting for device events (screen on/off, unlock, app opens, calls, motion, charger, shutdown)...
+                  </span>
+                ) : (
+                  filteredActivity.map((ev) => (
+                    <div key={ev.id} className="terminal-line">
+                      <span className="terminal-time">
+                        {new Date(ev.timestamp).toLocaleTimeString()}
+                      </span>
+                      <span
+                        className="terminal-tag"
+                        style={{
+                          color:
+                            ev.category === 'motion'
+                              ? '#2ecc71'
+                              : ev.category === 'screen'
+                              ? '#f39c12'
+                              : ev.category === 'call'
+                              ? '#ff7b72'
+                              : '#4f8cff',
+                        }}
+                      >
+                        [{ev.category}]
+                      </span>
+                      <span>{ev.message}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : activeTab === 'camera' ? (
+            <>
+              <div className="section-header">
+                <h2 className="section-title">
+                  Live Camera &amp; Microphone ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
+                </h2>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {cameraActive ? (
+                    <button onClick={() => sendCmd({ type: 'stop_camera' })}>
+                      <Camera size={15} /> Stop Camera
+                    </button>
+                  ) : (
+                    <button onClick={() => sendCmd({ type: 'start_camera', facing: cameraFacing })}>
+                      <Camera size={15} /> Start Camera
+                    </button>
+                  )}
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      const next = cameraFacing === 'back' ? 'front' : 'back';
+                      setCameraFacing(next);
+                      if (cameraActive) sendCmd({ type: 'start_camera', facing: next });
+                    }}
+                  >
+                    <SwitchCamera size={15} /> {cameraFacing === 'back' ? 'Back' : 'Front'}
+                  </button>
+                  {micActive ? (
+                    <button onClick={() => sendCmd({ type: 'stop_mic' })}>
+                      <MicOff size={15} /> Stop Mic
+                    </button>
+                  ) : (
+                    <button className="secondary" onClick={() => sendCmd({ type: 'start_mic' })}>
+                      <Mic size={15} /> Listen Mic
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {deviceInfo?.shareLevel !== 'very_high' ? (
+                <div className="empty-card">
+                  <Camera size={36} />
+                  <strong style={{ color: 'var(--text)' }}>Very High Mode Required</strong>
+                  <span>
+                    On your phone, tap Start Service and choose <strong>Very High</strong> to enable
+                    on-demand Camera and Microphone streaming.
+                  </span>
+                </div>
+              ) : !cameraFrame ? (
+                <div className="empty-card">
+                  <Camera size={36} />
+                  <span>
+                    Click <strong>Start Camera</strong> to view live video or{' '}
+                    <strong>Listen Mic</strong> to stream live audio from your phone.
+                  </span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', justifyContent: 'center' }}>
+                  <img
+                    src={`data:image/jpeg;base64,${cameraFrame}`}
+                    alt="Live Phone Camera"
+                    style={{
+                      maxHeight: '68vh',
+                      maxWidth: '100%',
+                      borderRadius: 12,
+                      border: '2px solid var(--border)',
+                    }}
+                  />
+                </div>
+              )}
+            </>
           ) : activeTab === 'screen' ? (
             <>
               <div className="section-header">
                 <h2 className="section-title">
                   Screen &amp; Remote Control ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
                 </h2>
-                {deviceInfo?.shareLevel === 'high' && (
+                {canTouch && (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button
                       className="secondary"
@@ -865,13 +1108,13 @@ export default function App() {
                       maxWidth: '100%',
                       borderRadius: 14,
                       border: '2px solid var(--border)',
-                      cursor: deviceInfo?.shareLevel === 'high' ? 'crosshair' : 'default',
+                      cursor: canTouch ? 'crosshair' : 'default',
                       userSelect: 'none',
                     }}
                   />
                   <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
-                    {deviceInfo?.shareLevel === 'high'
-                      ? 'High Mode active: Click to tap or drag to swipe directly on the screen.'
+                    {canTouch
+                      ? 'Remote Touch active: Click to tap or drag to swipe directly on the screen.'
                       : 'Mid Mode active: View-only screen mirroring.'}
                   </span>
                 </div>

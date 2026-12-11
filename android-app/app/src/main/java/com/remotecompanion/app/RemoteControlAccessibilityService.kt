@@ -16,7 +16,10 @@ class RemoteControlAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No event inspection needed; used only for user-approved gesture dispatch
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString() ?: return
+            ActivityMonitor.onAppOpened(this, pkg)
+        }
     }
 
     override fun onInterrupt() {

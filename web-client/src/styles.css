@@ -640,6 +640,48 @@ button.chip.active {
   gap: 12px;
 }
 
+.nav-section {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 10px 10px 2px;
+}
+
+.terminal-box {
+  background: #07090e;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+  max-height: 62vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.terminal-line {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  line-height: 1.4;
+}
+
+.terminal-time {
+  color: #6b7690;
+  white-space: nowrap;
+}
+
+.terminal-tag {
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  min-width: 68px;
+}
+
 .modal-media {
   max-width: 84vw;
   max-height: 72vh;

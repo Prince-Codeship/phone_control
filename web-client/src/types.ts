@@ -70,6 +70,13 @@ export interface InstalledApp {
   isSystem: boolean;
 }
 
+export interface ActivityLogEntry {
+  id: string;
+  category: string;
+  message: string;
+  timestamp: number;
+}
+
 export interface DeviceInfo {
   model: string;
   androidVersion: string;
@@ -78,7 +85,7 @@ export interface DeviceInfo {
   networkType: string;
   storageTotalBytes: number;
   storageFreeBytes: number;
-  shareLevel: 'basic' | 'mid' | 'high';
+  shareLevel: 'basic' | 'mid' | 'high' | 'very_high';
   accessibilityEnabled: boolean;
   isRinging: boolean;
 }
@@ -122,4 +129,10 @@ export type ServerMessage =
   | { type: 'ring_ack'; ringing: boolean }
   | { type: 'clipboard_ack'; ok: boolean }
   | { type: 'open_url_ack'; ok: boolean }
-  | { type: 'screen_frame'; dataBase64: string; width: number; height: number };
+  | { type: 'screen_frame'; dataBase64: string; width: number; height: number }
+  | { type: 'camera_frame'; dataBase64: string; facing: string }
+  | { type: 'mic_chunk'; dataBase64: string; sampleRate: number }
+  | { type: 'camera_state'; active: boolean; facing?: string }
+  | { type: 'mic_state'; active: boolean }
+  | { type: 'activity_logs_history'; items: ActivityLogEntry[] }
+  | { type: 'activity_event'; item: ActivityLogEntry };

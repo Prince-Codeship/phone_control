@@ -1,0 +1,240 @@
+package com.remotecompanion.app
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.ImageReader
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Base64
+import androidx.core.content.ContextCompat
+
+class CameraMicManager(
+    private val context: Context,
+    private val onCameraFrame: (dataBase64: String, facing: String) -> Unit,
+    private val onMicChunk: (dataBase64: String, sampleRate: Int) -> Unit,
+    private val onError: (message: String) -> Unit
+) {
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var imageReader: ImageReader? = null
+    private var cameraThread: HandlerThread? = null
+    private var lastFrameMs = 0L
+    private var currentFacing = "back"
+    @Volatile
+    var isCameraActive = false
+        private set
+
+    private var audioRecord: AudioRecord? = null
+    private var micThread: Thread? = null
+    @Volatile
+    var isMicActive = false
+        private set
+
+    @SuppressLint("MissingPermission")
+    fun startCamera(facing: String = "back") {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            onError("Camera permission not granted on phone")
+            return
+        }
+
+        stopCamera()
+        currentFacing = facing
+
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val targetLens = if (facing == "front") {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
+
+        val cameraId = cm.cameraIdList.firstOrNull { id ->
+            cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetLens
+        } ?: cm.cameraIdList.firstOrNull()
+
+        if (cameraId == null) {
+            onError("No camera available on device")
+            return
+        }
+
+        val thread = HandlerThread("CompanionCameraThread").apply { start() }
+        cameraThread = thread
+        val handler = Handler(thread.looper)
+
+        val reader = ImageReader.newInstance(480, 360, ImageFormat.JPEG, 2)
+        imageReader = reader
+        reader.setOnImageAvailableListener({ r ->
+            val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastFrameMs < 200) return@setOnImageAvailableListener
+                lastFrameMs = now
+
+                val buf = img.planes[0].buffer
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                onCameraFrame(b64, currentFacing)
+            } catch (_: Exception) {
+            } finally {
+                img.close()
+            }
+        }, handler)
+
+        try {
+            cm.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    cameraDevice = device
+                    isCameraActive = true
+                    try {
+                        val req = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.JPEG_QUALITY, 55.toByte())
+                        }
+                        @Suppress("DEPRECATION")
+                        device.createCaptureSession(
+                            listOf(reader.surface),
+                            object : CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(session: CameraCaptureSession) {
+                                    captureSession = session
+                                    try {
+                                        session.setRepeatingRequest(req.build(), null, handler)
+                                    } catch (e: Exception) {
+                                        onError("Camera capture failed: ${e.message}")
+                                    }
+                                }
+
+                                override fun onConfigureFailed(session: CameraCaptureSession) {
+                                    onError("Camera session configuration failed")
+                                }
+                            },
+                            handler
+                        )
+                    } catch (e: Exception) {
+                        onError("Camera preview error: ${e.message}")
+                    }
+                }
+
+                override fun onDisconnected(device: CameraDevice) {
+                    stopCamera()
+                }
+
+                override fun onError(device: CameraDevice, error: Int) {
+                    stopCamera()
+                    onError("Camera error code $error (Android may block background camera start)")
+                }
+            }, handler)
+        } catch (e: Exception) {
+            onError("Cannot open camera: ${e.message}")
+        }
+    }
+
+    fun stopCamera() {
+        isCameraActive = false
+        try {
+            captureSession?.close()
+        } catch (_: Exception) {
+        }
+        captureSession = null
+        try {
+            cameraDevice?.close()
+        } catch (_: Exception) {
+        }
+        cameraDevice = null
+        try {
+            imageReader?.close()
+        } catch (_: Exception) {
+        }
+        imageReader = null
+        try {
+            cameraThread?.quitSafely()
+        } catch (_: Exception) {
+        }
+        cameraThread = null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startMic() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            onError("Microphone permission not granted on phone")
+            return
+        }
+        if (isMicActive) return
+
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+
+        val record = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+        } catch (e: Exception) {
+            onError("Cannot start microphone: ${e.message}")
+            return
+        }
+
+        if (record.state != AudioRecord.STATE_INITIALIZED) {
+            record.release()
+            onError("Microphone initialization failed")
+            return
+        }
+
+        audioRecord = record
+        isMicActive = true
+        record.startRecording()
+
+        micThread = Thread {
+            val chunkBuf = ByteArray(8000) // ~250ms of 16kHz 16-bit mono PCM
+            while (isMicActive) {
+                val read = record.read(chunkBuf, 0, chunkBuf.size)
+                if (read > 0) {
+                    val slice = if (read == chunkBuf.size) chunkBuf else chunkBuf.copyOf(read)
+                    val b64 = Base64.encodeToString(slice, Base64.NO_WRAP)
+                    onMicChunk(b64, sampleRate)
+                }
+            }
+        }.apply { start() }
+    }
+
+    fun stopMic() {
+        isMicActive = false
+        try {
+            micThread?.join(300)
+        } catch (_: Exception) {
+        }
+        micThread = null
+        try {
+            audioRecord?.stop()
+            audioRecord?.release()
+        } catch (_: Exception) {
+        }
+        audioRecord = null
+    }
+
+    fun stopAll() {
+        stopCamera()
+        stopMic()
+    }
+}
