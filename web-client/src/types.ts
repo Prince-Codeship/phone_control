@@ -42,10 +42,52 @@ export interface CallLogEntry {
   duration: number;
 }
 
+export interface SmsEntry {
+  id: string;
+  address: string;
+  body: string;
+  date: number;
+  box: 'inbox' | 'sent';
+}
+
+export interface ContactEntry {
+  id: string;
+  name: string;
+  number: string;
+}
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start: number;
+  end: number;
+  location: string;
+}
+
+export interface InstalledApp {
+  name: string;
+  packageName: string;
+  isSystem: boolean;
+}
+
+export interface DeviceInfo {
+  model: string;
+  androidVersion: string;
+  batteryPct: number;
+  isCharging: boolean;
+  networkType: string;
+  storageTotalBytes: number;
+  storageFreeBytes: number;
+  shareLevel: 'basic' | 'mid' | 'high';
+  accessibilityEnabled: boolean;
+  isRinging: boolean;
+}
+
 export type ServerMessage =
   | { type: 'auth_ok'; role: string; deviceId: string; deviceOnline?: boolean }
   | { type: 'device_status'; online: boolean }
   | { type: 'error'; message: string; requestId?: string | null }
+  | ({ type: 'device_info'; requestId?: string } & DeviceInfo)
   | { type: 'files_list'; requestId?: string; path: string; entries: FileEntry[] }
   | {
       type: 'file_data';
@@ -70,4 +112,14 @@ export type ServerMessage =
   | { type: 'notification_event'; item: PhoneNotification }
   | ({ type: 'location_data'; requestId?: string } & PhoneLocation)
   | { type: 'call_logs_history'; requestId?: string; items: CallLogEntry[] }
-  | { type: 'call_log_event'; item: CallLogEntry };
+  | { type: 'call_log_event'; item: CallLogEntry }
+  | { type: 'sms_history'; requestId?: string; items: SmsEntry[] }
+  | { type: 'sms_event'; item: SmsEntry }
+  | { type: 'sms_sent_ack'; ok: boolean; address: string; body: string; date: number }
+  | { type: 'contacts_list'; items: ContactEntry[] }
+  | { type: 'calendar_list'; items: CalendarEvent[] }
+  | { type: 'apps_list'; items: InstalledApp[] }
+  | { type: 'ring_ack'; ringing: boolean }
+  | { type: 'clipboard_ack'; ok: boolean }
+  | { type: 'open_url_ack'; ok: boolean }
+  | { type: 'screen_frame'; dataBase64: string; width: number; height: number };

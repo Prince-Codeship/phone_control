@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Companion</string>
     <string name="notification_listener_label">Companion Notification Sync</string>
+    <string name="accessibility_service_label">Companion Remote Touch Control</string>
 </resources>

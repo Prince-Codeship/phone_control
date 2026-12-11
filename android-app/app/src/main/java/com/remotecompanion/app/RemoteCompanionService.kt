@@ -1,6 +1,7 @@
 package com.remotecompanion.app
 
 import android.Manifest
+import android.app.Activity
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -37,12 +38,14 @@ class RemoteCompanionService : Service() {
     private val worker = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
+    private var screenMirrorManager: ScreenMirrorManager? = null
 
     private var webSocket: WebSocket? = null
     private var shouldRun = false
     private var relayUrl = ""
     private var deviceId = ""
     private var token = ""
+    private var shareLevel = SHARE_BASIC
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -61,16 +64,32 @@ class RemoteCompanionService : Service() {
             ?: prefs.getString(KEY_DEVICE_ID, "my-phone") ?: "my-phone"
         token = intent?.getStringExtra(EXTRA_TOKEN)
             ?: prefs.getString(KEY_TOKEN, "") ?: ""
+        shareLevel = intent?.getStringExtra(EXTRA_SHARE_LEVEL)
+            ?: prefs.getString(KEY_SHARE_LEVEL, SHARE_BASIC) ?: SHARE_BASIC
 
         if (relayUrl.isBlank() || token.isBlank()) {
             stopSelf()
             return START_NOT_STICKY
         }
 
-        prefs.edit().putBoolean(KEY_SERVICE_ENABLED, true).apply()
+        val projResultCode = intent?.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
+            ?: Activity.RESULT_CANCELED
+        @Suppress("DEPRECATION")
+        val projData: Intent? = intent?.getParcelableExtra(EXTRA_PROJECTION_DATA)
+        val hasProjection = projResultCode == Activity.RESULT_OK && projData != null
+
+        // If booted/restarted without projection token, downgrade cleanly to basic
+        if ((shareLevel == SHARE_MID || shareLevel == SHARE_HIGH) && !hasProjection) {
+            shareLevel = SHARE_BASIC
+        }
+
+        prefs.edit()
+            .putBoolean(KEY_SERVICE_ENABLED, true)
+            .putString(KEY_SHARE_LEVEL, shareLevel)
+            .apply()
 
         createNotificationChannel()
-        val notification = buildNotification("Connecting to relay...")
+        val notification = buildNotification("Connecting ($shareLevel)...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val hasLocPerm = ContextCompat.checkSelfPermission(
                 this,
@@ -80,11 +99,12 @@ class RemoteCompanionService : Service() {
                 Manifest.permission.ACCESS_COARSE_LOCATION
             ) == PackageManager.PERMISSION_GRANTED
 
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            }
+            if (hasProjection) {
+                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             }
             startForeground(NOTIFICATION_ID, notification, fgsType)
         } else {
@@ -98,6 +118,22 @@ class RemoteCompanionService : Service() {
         CallLogHandler.registerObserver(this) { item ->
             sendCallLogEvent(item)
         }
+
+        screenMirrorManager?.stop()
+        if (hasProjection && projData != null) {
+            val mgr = ScreenMirrorManager(this) { b64, w, h ->
+                val frame = JSONObject().apply {
+                    put("type", "screen_frame")
+                    put("dataBase64", b64)
+                    put("width", w)
+                    put("height", h)
+                }
+                webSocket?.send(frame.toString())
+            }
+            mgr.start(projResultCode, projData)
+            screenMirrorManager = mgr
+        }
+
         connectWebSocket()
         return START_STICKY
     }
@@ -116,7 +152,7 @@ class RemoteCompanionService : Service() {
                     put("token", token)
                 }
                 ws.send(auth.toString())
-                updateStatus("Connected to relay ($deviceId)")
+                updateStatus("Connected ($shareLevel) • $deviceId")
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
@@ -152,7 +188,8 @@ class RemoteCompanionService : Service() {
         val requestId = msg.optString("requestId", "")
 
         val reply: JSONObject? = when (type) {
-            "auth_ok" -> null
+            "auth_ok" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
+            "get_device_info" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
             "list_files" -> StorageGalleryHandler.listFiles(msg.optString("path"))
             "download_file" -> StorageGalleryHandler.readFile(msg.optString("path"))
             "upload_file" -> StorageGalleryHandler.writeFile(
@@ -160,15 +197,24 @@ class RemoteCompanionService : Service() {
                 msg.optString("name"),
                 msg.optString("dataBase64")
             )
-            "list_gallery" -> StorageGalleryHandler.listGallery(
-                this,
-                msg.optInt("limit", 60)
-            )
+            "list_gallery" -> StorageGalleryHandler.listGallery(this, msg.optInt("limit", 80))
             "get_media_thumb" -> StorageGalleryHandler.getMediaThumbnail(this, msg.optString("id"))
             "get_media_full" -> StorageGalleryHandler.getMediaFull(this, msg.optString("id"))
             "get_notifications" -> CompanionNotificationListener.getHistoryJson()
             "get_location" -> LocationHandler.getCurrentLocation(this)
             "get_call_logs" -> CallLogHandler.getCallLogs(this)
+            "get_sms" -> SmsHandler.getMessages(this)
+            "send_sms" -> SmsHandler.sendSms(this, msg.optString("address"), msg.optString("body"))
+            "get_contacts" -> ExtrasHandler.getContacts(this)
+            "get_calendar" -> ExtrasHandler.getCalendarEvents(this)
+            "get_apps" -> ExtrasHandler.getInstalledApps(this)
+            "start_ring" -> ExtrasHandler.startRing(this)
+            "stop_ring" -> ExtrasHandler.stopRing()
+            "set_clipboard" -> ExtrasHandler.setClipboard(this, msg.optString("text"))
+            "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
+            "remote_tap" -> handleRemoteTap(msg)
+            "remote_swipe" -> handleRemoteSwipe(msg)
+            "remote_nav" -> handleRemoteNav(msg)
             else -> null
         }
 
@@ -176,6 +222,49 @@ class RemoteCompanionService : Service() {
             if (requestId.isNotEmpty()) reply.put("requestId", requestId)
             ws.send(reply.toString())
         }
+    }
+
+    private fun handleRemoteTap(msg: JSONObject): JSONObject? {
+        if (shareLevel != SHARE_HIGH) {
+            return JSONObject().apply {
+                put("type", "error")
+                put("message", "Remote touch requires High share level on phone")
+            }
+        }
+        val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
+            put("type", "error")
+            put("message", "Enable Companion Remote Touch Control in Accessibility Settings")
+        }
+        svc.performTap(msg.optDouble("x", 0.5), msg.optDouble("y", 0.5))
+        return null
+    }
+
+    private fun handleRemoteSwipe(msg: JSONObject): JSONObject? {
+        if (shareLevel != SHARE_HIGH) return null
+        val svc = RemoteControlAccessibilityService.getInstance() ?: return null
+        svc.performSwipe(
+            msg.optDouble("x1", 0.5),
+            msg.optDouble("y1", 0.7),
+            msg.optDouble("x2", 0.5),
+            msg.optDouble("y2", 0.3),
+            msg.optLong("durationMs", 280L)
+        )
+        return null
+    }
+
+    private fun handleRemoteNav(msg: JSONObject): JSONObject? {
+        if (shareLevel != SHARE_HIGH) {
+            return JSONObject().apply {
+                put("type", "error")
+                put("message", "Remote navigation requires High share level on phone")
+            }
+        }
+        val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
+            put("type", "error")
+            put("message", "Enable Companion Remote Touch Control in Accessibility Settings")
+        }
+        svc.performNavAction(msg.optString("action"))
+        return null
     }
 
     private fun updateStatus(text: String) {
@@ -200,7 +289,7 @@ class RemoteCompanionService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Remote Companion Active")
+            .setContentTitle("Companion Active")
             .setContentText(statusText)
             .setSmallIcon(R.drawable.ic_notification)
             .setOngoing(true)
@@ -213,12 +302,21 @@ class RemoteCompanionService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Remote Companion Service",
+                "Companion Service",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Shows when your phone is connected to your PC companion"
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Companion::ServiceWakeLock").apply {
+            setReferenceCounted(false)
+            acquire()
         }
     }
 
@@ -242,21 +340,15 @@ class RemoteCompanionService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Companion::ServiceWakeLock").apply {
-            setReferenceCounted(false)
-            acquire()
-        }
-    }
-
     override fun onDestroy() {
         shouldRun = false
         instance = null
         currentStatus = "Stopped"
+        screenMirrorManager?.stop()
+        screenMirrorManager = null
         LocationHandler.stopContinuousUpdates(this)
         CallLogHandler.unregisterObserver(this)
+        ExtrasHandler.stopRing()
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
@@ -274,10 +366,18 @@ class RemoteCompanionService : Service() {
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_TOKEN = "token"
         const val KEY_SERVICE_ENABLED = "service_enabled"
+        const val KEY_SHARE_LEVEL = "share_level"
+
+        const val SHARE_BASIC = "basic"
+        const val SHARE_MID = "mid"
+        const val SHARE_HIGH = "high"
 
         const val EXTRA_RELAY_URL = "extra_relay_url"
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_TOKEN = "extra_token"
+        const val EXTRA_SHARE_LEVEL = "extra_share_level"
+        const val EXTRA_PROJECTION_RESULT_CODE = "extra_proj_result_code"
+        const val EXTRA_PROJECTION_DATA = "extra_proj_data"
         const val ACTION_STOP = "com.remotecompanion.app.STOP"
 
         private const val CHANNEL_ID = "remote_companion_channel"
@@ -303,6 +403,15 @@ class RemoteCompanionService : Service() {
             val svc = instance ?: return
             val payload = JSONObject().apply {
                 put("type", "call_log_event")
+                put("item", item)
+            }
+            svc.webSocket?.send(payload.toString())
+        }
+
+        fun sendSmsEvent(item: JSONObject) {
+            val svc = instance ?: return
+            val payload = JSONObject().apply {
+                put("type", "sms_event")
                 put("item", item)
             }
             svc.webSocket?.send(payload.toString())

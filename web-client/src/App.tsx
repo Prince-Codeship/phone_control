@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BatteryCharging,
   Bell,
+  Calendar,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clipboard,
   Download,
   ExternalLink,
   File as FileIcon,
@@ -11,28 +14,48 @@ import {
   FolderUp,
   Image as ImageIcon,
   MapPin,
+  MessageSquare,
+  Monitor,
   Phone,
   PhoneIncoming,
   PhoneMissed,
   PhoneOutgoing,
   RefreshCw,
   Search,
+  Send,
   Settings,
   Smartphone,
   Upload,
+  Users,
   Video,
+  Volume2,
   X,
 } from 'lucide-react';
 import type {
+  CalendarEvent,
   CallLogEntry,
+  ContactEntry,
+  DeviceInfo,
   FileEntry,
+  InstalledApp,
   MediaItem,
   PhoneLocation,
   PhoneNotification,
   ServerMessage,
+  SmsEntry,
 } from './types';
 
-type Tab = 'gallery' | 'storage' | 'notifications' | 'calls' | 'location';
+type Tab =
+  | 'screen'
+  | 'gallery'
+  | 'storage'
+  | 'notifications'
+  | 'calls'
+  | 'sms'
+  | 'contacts'
+  | 'location'
+  | 'tools';
+
 type GalleryFilter = 'all' | 'photos' | 'videos';
 
 const STORAGE_ROOT = '/storage/emulated/0';
@@ -56,6 +79,12 @@ function formatBytes(bytes: number): string {
   return `${val.toFixed(1)} ${units[i]}`;
 }
 
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
 function triggerBase64Download(base64: string, filename: string, mimeType: string): void {
   const byteChars = atob(base64);
   const byteNums = new Uint8Array(byteChars.length);
@@ -71,12 +100,6 @@ function triggerBase64Download(base64: string, filename: string, mimeType: strin
   URL.revokeObjectURL(url);
 }
 
-function formatDuration(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return m > 0 ? `${m}m ${s}s` : `${s}s`;
-}
-
 export default function App() {
   const [relayUrl, setRelayUrl] = useState(
     () => localStorage.getItem('mrc_relay') || 'wss://phone-control-fn58.onrender.com'
@@ -90,9 +113,15 @@ export default function App() {
 
   const [relayConnected, setRelayConnected] = useState(false);
   const [deviceOnline, setDeviceOnline] = useState(false);
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
   const [showSettings, setShowSettings] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('gallery');
+
+  // Screen mirroring state
+  const [screenFrame, setScreenFrame] = useState<string | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   // Storage state
   const [currentPath, setCurrentPath] = useState(STORAGE_ROOT);
@@ -126,6 +155,25 @@ export default function App() {
   const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
   const [callSearch, setCallSearch] = useState('');
   const [loadingCalls, setLoadingCalls] = useState(false);
+
+  // SMS state
+  const [smsList, setSmsList] = useState<SmsEntry[]>([]);
+  const [smsSearch, setSmsSearch] = useState('');
+  const [smsTo, setSmsTo] = useState('');
+  const [smsBody, setSmsBody] = useState('');
+  const [loadingSms, setLoadingSms] = useState(false);
+
+  // Contacts state
+  const [contacts, setContacts] = useState<ContactEntry[]>([]);
+  const [contactSearch, setContactSearch] = useState('');
+  const [loadingContacts, setLoadingContacts] = useState(false);
+
+  // Tools / Calendar / Apps state
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
+  const [clipText, setClipText] = useState('');
+  const [openUrlInput, setOpenUrlInput] = useState('');
+  const [isRinging, setIsRinging] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -166,11 +214,29 @@ export default function App() {
     sendCmd({ type: 'get_call_logs' });
   }, [sendCmd]);
 
+  const refreshSms = useCallback(() => {
+    setLoadingSms(true);
+    sendCmd({ type: 'get_sms' });
+  }, [sendCmd]);
+
+  const refreshContacts = useCallback(() => {
+    setLoadingContacts(true);
+    sendCmd({ type: 'get_contacts' });
+  }, [sendCmd]);
+
+  const refreshTools = useCallback(() => {
+    sendCmd({ type: 'get_device_info' });
+    sendCmd({ type: 'get_calendar' });
+    sendCmd({ type: 'get_apps' });
+  }, [sendCmd]);
+
   const disconnect = useCallback(() => {
     wsRef.current?.close();
     wsRef.current = null;
     setRelayConnected(false);
     setDeviceOnline(false);
+    setDeviceInfo(null);
+    setScreenFrame(null);
     setShowSettings(true);
   }, []);
 
@@ -210,11 +276,24 @@ export default function App() {
           case 'auth_ok':
             setRelayConnected(true);
             setDeviceOnline(Boolean(msg.deviceOnline));
-            if (msg.deviceOnline) setShowSettings(false);
+            if (msg.deviceOnline) {
+              setShowSettings(false);
+              ws.send(JSON.stringify({ type: 'get_device_info', requestId: crypto.randomUUID() }));
+            }
             break;
           case 'device_status':
             setDeviceOnline(msg.online);
-            if (msg.online) setShowSettings(false);
+            if (msg.online) {
+              setShowSettings(false);
+              ws.send(JSON.stringify({ type: 'get_device_info', requestId: crypto.randomUUID() }));
+            } else {
+              setDeviceInfo(null);
+              setScreenFrame(null);
+            }
+            break;
+          case 'device_info':
+            setDeviceInfo(msg);
+            setIsRinging(msg.isRinging);
             break;
           case 'error':
             setErrorMsg(msg.message);
@@ -222,6 +301,8 @@ export default function App() {
             setLoadingGallery(false);
             setLoadingLocation(false);
             setLoadingCalls(false);
+            setLoadingSms(false);
+            setLoadingContacts(false);
             break;
           case 'files_list':
             setCurrentPath(msg.path);
@@ -288,6 +369,53 @@ export default function App() {
           case 'call_log_event':
             setCallLogs((prev) => [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 200));
             break;
+          case 'sms_history':
+            setSmsList(msg.items);
+            setLoadingSms(false);
+            break;
+          case 'sms_event':
+            setSmsList((prev) => [msg.item, ...prev].slice(0, 200));
+            break;
+          case 'sms_sent_ack':
+            if (msg.ok) {
+              setInfoMsg(`SMS sent to ${msg.address}`);
+              setSmsBody('');
+              setSmsList((prev) => [
+                {
+                  id: `sent_${msg.date}`,
+                  address: msg.address,
+                  body: msg.body,
+                  date: msg.date,
+                  box: 'sent',
+                },
+                ...prev,
+              ]);
+            }
+            break;
+          case 'contacts_list':
+            setContacts(msg.items);
+            setLoadingContacts(false);
+            break;
+          case 'calendar_list':
+            setCalendarEvents(msg.items);
+            break;
+          case 'apps_list':
+            setInstalledApps(msg.items);
+            break;
+          case 'ring_ack':
+            setIsRinging(msg.ringing);
+            break;
+          case 'clipboard_ack':
+            setInfoMsg('Text copied to phone clipboard');
+            setClipText('');
+            break;
+          case 'open_url_ack':
+            setInfoMsg('URL opened on phone');
+            setOpenUrlInput('');
+            break;
+          case 'screen_frame':
+            setScreenFrame(msg.dataBase64);
+            break;
         }
       };
 
@@ -309,6 +437,9 @@ export default function App() {
     else if (activeTab === 'storage') refreshFiles(currentPath);
     else if (activeTab === 'notifications') refreshNotifications();
     else if (activeTab === 'calls') refreshCallLogs();
+    else if (activeTab === 'sms') refreshSms();
+    else if (activeTab === 'contacts') refreshContacts();
+    else if (activeTab === 'tools') refreshTools();
     else if (activeTab === 'location' && !location) refreshLocation();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relayConnected, deviceOnline, activeTab]);
@@ -346,6 +477,40 @@ export default function App() {
       dataBase64: btoa(binary),
     });
     e.target.value = '';
+  };
+
+  const handleScreenMouseDown = (e: React.MouseEvent<HTMLImageElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    dragStartRef.current = {
+      x: (e.clientX - rect.left) / rect.width,
+      y: (e.clientY - rect.top) / rect.height,
+      time: Date.now(),
+    };
+  };
+
+  const handleScreenMouseUp = (e: React.MouseEvent<HTMLImageElement>) => {
+    const start = dragStartRef.current;
+    dragStartRef.current = null;
+    if (!start) return;
+    if (deviceInfo?.shareLevel !== 'high') return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const endX = (e.clientX - rect.left) / rect.width;
+    const endY = (e.clientY - rect.top) / rect.height;
+    const dist = Math.hypot(endX - start.x, endY - start.y);
+
+    if (dist < 0.025) {
+      sendCmd({ type: 'remote_tap', x: endX, y: endY });
+    } else {
+      sendCmd({
+        type: 'remote_swipe',
+        x1: start.x,
+        y1: start.y,
+        x2: endX,
+        y2: endY,
+        durationMs: Math.max(120, Math.min(800, Date.now() - start.time)),
+      });
+    }
   };
 
   const breadcrumbs = useMemo(() => {
@@ -400,6 +565,22 @@ export default function App() {
     );
   }, [callLogs, callSearch]);
 
+  const filteredSms = useMemo(() => {
+    const q = smsSearch.trim().toLowerCase();
+    if (!q) return smsList;
+    return smsList.filter(
+      (s) => s.address.toLowerCase().includes(q) || s.body.toLowerCase().includes(q)
+    );
+  }, [smsList, smsSearch]);
+
+  const filteredContacts = useMemo(() => {
+    const q = contactSearch.trim().toLowerCase();
+    if (!q) return contacts;
+    return contacts.filter(
+      (c) => c.name.toLowerCase().includes(q) || c.number.toLowerCase().includes(q)
+    );
+  }, [contactSearch, contacts]);
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -411,6 +592,15 @@ export default function App() {
         </div>
 
         <nav className="nav-list">
+          <button
+            className={`nav-item ${activeTab === 'screen' ? 'active' : ''}`}
+            onClick={() => setActiveTab('screen')}
+          >
+            <span className="nav-item-left">
+              <Monitor size={17} /> Screen &amp; Control
+            </span>
+          </button>
+
           <button
             className={`nav-item ${activeTab === 'gallery' ? 'active' : ''}`}
             onClick={() => setActiveTab('gallery')}
@@ -454,6 +644,25 @@ export default function App() {
           </button>
 
           <button
+            className={`nav-item ${activeTab === 'sms' ? 'active' : ''}`}
+            onClick={() => setActiveTab('sms')}
+          >
+            <span className="nav-item-left">
+              <MessageSquare size={17} /> SMS
+            </span>
+            {smsList.length > 0 && <span className="nav-count">{smsList.length}</span>}
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'contacts' ? 'active' : ''}`}
+            onClick={() => setActiveTab('contacts')}
+          >
+            <span className="nav-item-left">
+              <Users size={17} /> Contacts
+            </span>
+          </button>
+
+          <button
             className={`nav-item ${activeTab === 'location' ? 'active' : ''}`}
             onClick={() => setActiveTab('location')}
           >
@@ -461,13 +670,27 @@ export default function App() {
               <MapPin size={17} /> Location
             </span>
           </button>
+
+          <button
+            className={`nav-item ${activeTab === 'tools' ? 'active' : ''}`}
+            onClick={() => setActiveTab('tools')}
+          >
+            <span className="nav-item-left">
+              <BatteryCharging size={17} /> Device &amp; Tools
+            </span>
+          </button>
         </nav>
 
-        <div className="sidebar-footer">
-          <strong style={{ color: 'var(--text)' }}>Quick Tips</strong>
-          <span>• Click any photo or video to preview &amp; download.</span>
-          <span>• Use Storage shortcuts to jump straight to Camera or Downloads.</span>
-        </div>
+        {deviceInfo && (
+          <div className="sidebar-footer">
+            <strong style={{ color: 'var(--text)' }}>{deviceInfo.model}</strong>
+            <span>
+              Battery: {deviceInfo.batteryPct}% {deviceInfo.isCharging ? '(Charging)' : ''}
+            </span>
+            <span>Network: {deviceInfo.networkType}</span>
+            <span>Mode: {deviceInfo.shareLevel.toUpperCase()}</span>
+          </div>
+        )}
       </aside>
 
       <div className="main-area">
@@ -482,6 +705,11 @@ export default function App() {
                 <span className="dot" />
                 Phone ({deviceId}): {deviceOnline ? 'Online' : 'Offline'}
               </span>
+              {deviceInfo && (
+                <span className="pill ok">
+                  Share: {deviceInfo.shareLevel.toUpperCase()}
+                </span>
+              )}
             </div>
 
             <div style={{ display: 'flex', gap: 8 }}>
@@ -552,6 +780,15 @@ export default function App() {
             </div>
           )}
 
+          {infoMsg && (
+            <div className="pill ok" style={{ justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10 }}>
+              <span>{infoMsg}</span>
+              <button className="secondary" onClick={() => setInfoMsg(null)}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
           {!deviceOnline ? (
             <div className="empty-card">
               <Smartphone size={36} />
@@ -562,10 +799,84 @@ export default function App() {
               </strong>
               <span>
                 {relayConnected
-                  ? 'Open Remote Companion on your phone, check the Relay URL & Token, and tap Start Service.'
+                  ? 'Open Companion on your phone, tap Start Service, and pick Basic, Mid, or High share level.'
                   : 'Verify your Relay URL, Device ID, and Token above, then click Connect.'}
               </span>
             </div>
+          ) : activeTab === 'screen' ? (
+            <>
+              <div className="section-header">
+                <h2 className="section-title">
+                  Screen &amp; Remote Control ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
+                </h2>
+                {deviceInfo?.shareLevel === 'high' && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      className="secondary"
+                      onClick={() => sendCmd({ type: 'remote_nav', action: 'back' })}
+                    >
+                      Back
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => sendCmd({ type: 'remote_nav', action: 'home' })}
+                    >
+                      Home
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => sendCmd({ type: 'remote_nav', action: 'recents' })}
+                    >
+                      Recents
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => sendCmd({ type: 'remote_nav', action: 'notifications' })}
+                    >
+                      Shade
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {!screenFrame ? (
+                <div className="empty-card">
+                  <Monitor size={36} />
+                  <strong style={{ color: 'var(--text)' }}>
+                    {deviceInfo?.shareLevel === 'basic'
+                      ? 'Screen Mirroring is off in Basic Mode'
+                      : 'Waiting for screen frames...'}
+                  </strong>
+                  <span>
+                    On your phone, tap Start Service and choose <strong>Mid</strong> (Screen
+                    Mirroring) or <strong>High</strong> (Mirroring + Remote Touch).
+                  </span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+                  <img
+                    src={`data:image/jpeg;base64,${screenFrame}`}
+                    alt="Live Phone Screen"
+                    draggable={false}
+                    onMouseDown={handleScreenMouseDown}
+                    onMouseUp={handleScreenMouseUp}
+                    style={{
+                      maxHeight: '72vh',
+                      maxWidth: '100%',
+                      borderRadius: 14,
+                      border: '2px solid var(--border)',
+                      cursor: deviceInfo?.shareLevel === 'high' ? 'crosshair' : 'default',
+                      userSelect: 'none',
+                    }}
+                  />
+                  <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
+                    {deviceInfo?.shareLevel === 'high'
+                      ? 'High Mode active: Click to tap or drag to swipe directly on the screen.'
+                      : 'Mid Mode active: View-only screen mirroring.'}
+                  </span>
+                </div>
+              )}
+            </>
           ) : activeTab === 'gallery' ? (
             <>
               <div className="section-header">
@@ -862,7 +1173,129 @@ export default function App() {
                 </div>
               )}
             </>
-          ) : (
+          ) : activeTab === 'sms' ? (
+            <>
+              <div className="section-header">
+                <h2 className="section-title">SMS Messages ({filteredSms.length})</h2>
+                <button className="secondary" onClick={refreshSms} disabled={loadingSms}>
+                  <RefreshCw size={15} /> Refresh
+                </button>
+              </div>
+
+              <form
+                className="notif-card"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sendCmd({ type: 'send_sms', address: smsTo.trim(), body: smsBody.trim() });
+                }}
+                style={{ gap: 10 }}
+              >
+                <strong style={{ fontSize: '0.92rem' }}>Send SMS</strong>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="Phone number (e.g. +1234567890)"
+                    value={smsTo}
+                    onChange={(e) => setSmsTo(e.target.value)}
+                    style={{ flex: '1 1 200px' }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Message text..."
+                    value={smsBody}
+                    onChange={(e) => setSmsBody(e.target.value)}
+                    style={{ flex: '2 1 320px' }}
+                  />
+                  <button type="submit">
+                    <Send size={15} /> Send
+                  </button>
+                </div>
+              </form>
+
+              <div className="toolbar-row">
+                <div className="search-box">
+                  <Search size={15} />
+                  <input
+                    type="text"
+                    placeholder="Search number or text..."
+                    value={smsSearch}
+                    onChange={(e) => setSmsSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {loadingSms && smsList.length === 0 ? (
+                <div className="empty-card">Loading SMS messages...</div>
+              ) : filteredSms.length === 0 ? (
+                <div className="empty-card">No SMS messages found or SMS permission not granted.</div>
+              ) : (
+                <div className="notif-list">
+                  {filteredSms.map((s) => (
+                    <div key={s.id} className="notif-card">
+                      <div className="notif-header">
+                        <span className="app-tag">
+                          {s.box === 'sent' ? 'Sent to ' : 'From '}
+                          {s.address}
+                        </span>
+                        <span>{new Date(s.date).toLocaleString()}</span>
+                      </div>
+                      <div className="notif-text">{s.body}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : activeTab === 'contacts' ? (
+            <>
+              <div className="section-header">
+                <h2 className="section-title">Contacts ({filteredContacts.length})</h2>
+                <button className="secondary" onClick={refreshContacts} disabled={loadingContacts}>
+                  <RefreshCw size={15} /> Refresh
+                </button>
+              </div>
+
+              <div className="toolbar-row">
+                <div className="search-box">
+                  <Search size={15} />
+                  <input
+                    type="text"
+                    placeholder="Search contact name or number..."
+                    value={contactSearch}
+                    onChange={(e) => setContactSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {loadingContacts && contacts.length === 0 ? (
+                <div className="empty-card">Loading contacts...</div>
+              ) : filteredContacts.length === 0 ? (
+                <div className="empty-card">No contacts found or Contacts permission not granted.</div>
+              ) : (
+                <div className="file-list">
+                  {filteredContacts.map((c) => (
+                    <div key={c.id} className="file-row">
+                      <div className="file-main" style={{ cursor: 'default' }}>
+                        <Users size={18} color="#4f8cff" />
+                        <div>
+                          <div className="file-name">{c.name}</div>
+                          <div className="file-meta">{c.number}</div>
+                        </div>
+                      </div>
+                      <button
+                        className="secondary"
+                        onClick={() => {
+                          setSmsTo(c.number);
+                          setActiveTab('sms');
+                        }}
+                      >
+                        <MessageSquare size={14} /> SMS
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : activeTab === 'location' ? (
             <>
               <div className="section-header">
                 <h2 className="section-title">Live Device Location</h2>
@@ -951,6 +1384,121 @@ export default function App() {
                   </div>
                 </>
               )}
+            </>
+          ) : (
+            <>
+              <div className="section-header">
+                <h2 className="section-title">Device Health &amp; Tools</h2>
+                <button className="secondary" onClick={refreshTools}>
+                  <RefreshCw size={15} /> Refresh All
+                </button>
+              </div>
+
+              {deviceInfo && (
+                <div className="location-grid">
+                  <div className="stat-card">
+                    <div className="stat-label">Model &amp; OS</div>
+                    <div className="stat-value">
+                      {deviceInfo.model} (Android {deviceInfo.androidVersion})
+                    </div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-label">Battery</div>
+                    <div className="stat-value">
+                      {deviceInfo.batteryPct}% {deviceInfo.isCharging ? '⚡ Charging' : ''}
+                    </div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-label">Storage Free</div>
+                    <div className="stat-value">
+                      {formatBytes(deviceInfo.storageFreeBytes)} /{' '}
+                      {formatBytes(deviceInfo.storageTotalBytes)}
+                    </div>
+                  </div>
+                  <div className="stat-card">
+                    <div className="stat-label">Find My Phone Ring</div>
+                    <div style={{ marginTop: 6 }}>
+                      {isRinging ? (
+                        <button onClick={() => sendCmd({ type: 'stop_ring' })}>
+                          <Volume2 size={15} /> Stop Ringing
+                        </button>
+                      ) : (
+                        <button onClick={() => sendCmd({ type: 'start_ring' })}>
+                          <Volume2 size={15} /> Ring Phone
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="notif-card" style={{ gap: 10 }}>
+                <strong>Quick Actions</strong>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="Text to copy to phone clipboard..."
+                    value={clipText}
+                    onChange={(e) => setClipText(e.target.value)}
+                    style={{ flex: '2 1 260px' }}
+                  />
+                  <button
+                    className="secondary"
+                    onClick={() => clipText.trim() && sendCmd({ type: 'set_clipboard', text: clipText })}
+                  >
+                    <Clipboard size={15} /> Copy to Phone
+                  </button>
+                </div>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    placeholder="URL to open on phone (https://...)..."
+                    value={openUrlInput}
+                    onChange={(e) => setOpenUrlInput(e.target.value)}
+                    style={{ flex: '2 1 260px' }}
+                  />
+                  <button
+                    className="secondary"
+                    onClick={() =>
+                      openUrlInput.trim() && sendCmd({ type: 'open_url', url: openUrlInput.trim() })
+                    }
+                  >
+                    <ExternalLink size={15} /> Open on Phone
+                  </button>
+                </div>
+              </div>
+
+              <div className="notif-card" style={{ gap: 8 }}>
+                <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Calendar size={16} /> Upcoming Calendar Events ({calendarEvents.length})
+                </strong>
+                {calendarEvents.length === 0 ? (
+                  <span style={{ color: 'var(--muted)', fontSize: '0.88rem' }}>
+                    No upcoming events or Calendar permission not granted.
+                  </span>
+                ) : (
+                  calendarEvents.slice(0, 10).map((ev) => (
+                    <div key={ev.id} className="file-row">
+                      <span>{ev.title}</span>
+                      <span className="file-meta">{new Date(ev.start).toLocaleString()}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="notif-card" style={{ gap: 8 }}>
+                <strong>Installed User Apps ({installedApps.filter((a) => !a.isSystem).length})</strong>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {installedApps
+                    .filter((a) => !a.isSystem)
+                    .slice(0, 50)
+                    .map((app) => (
+                      <span key={app.packageName} className="app-tag">
+                        {app.name}
+                      </span>
+                    ))}
+                </div>
+              </div>
             </>
           )}
         </main>

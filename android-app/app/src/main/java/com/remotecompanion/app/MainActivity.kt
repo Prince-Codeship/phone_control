@@ -1,9 +1,11 @@
 package com.remotecompanion.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +16,7 @@ import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
@@ -25,6 +28,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var deviceIdInput: EditText
     private lateinit var tokenInput: EditText
 
+    private var pendingShareLevel = RemoteCompanionService.SHARE_BASIC
+    private var pendingUrl = ""
+    private var pendingId = ""
+    private var pendingToken = ""
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -35,6 +43,23 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Denied: $denied", Toast.LENGTH_LONG).show()
         }
         updatePermissionSummary()
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            launchCompanionService(
+                pendingUrl,
+                pendingId,
+                pendingToken,
+                pendingShareLevel,
+                result.resultCode,
+                result.data
+            )
+        } else {
+            Toast.makeText(this, "Screen capture cancelled", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,13 +92,7 @@ class MainActivity : AppCompatActivity() {
                 .putString(RemoteCompanionService.KEY_TOKEN, tok)
                 .apply()
 
-            val intent = Intent(this, RemoteCompanionService::class.java).apply {
-                putExtra(RemoteCompanionService.EXTRA_RELAY_URL, url)
-                putExtra(RemoteCompanionService.EXTRA_DEVICE_ID, id)
-                putExtra(RemoteCompanionService.EXTRA_TOKEN, tok)
-            }
-            ContextCompat.startForegroundService(this, intent)
-            statusText.text = "Status: Starting..."
+            showShareLevelDialog(url, id, tok)
         }
 
         findViewById<Button>(R.id.stopButton).setOnClickListener {
@@ -86,7 +105,12 @@ class MainActivity : AppCompatActivity() {
             val perms = mutableListOf(
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.READ_CALL_LOG
+                Manifest.permission.READ_CALL_LOG,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_SMS,
+                Manifest.permission.RECEIVE_SMS,
+                Manifest.permission.SEND_SMS,
+                Manifest.permission.READ_CALENDAR
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -137,6 +161,76 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
+
+        findViewById<Button>(R.id.accessibilityButton).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    }
+
+    private fun showShareLevelDialog(url: String, id: String, tok: String) {
+        val options = arrayOf(
+            "Basic — Files, Gallery, Notifs, Calls, SMS, Location, Status",
+            "Mid — Basic + Live Screen Mirroring",
+            "High — Mid + Remote Touch & Navigation Control"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Select Share Level")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_BASIC, null, null)
+                    1 -> requestScreenCapture(url, id, tok, RemoteCompanionService.SHARE_MID)
+                    2 -> {
+                        if (!RemoteControlAccessibilityService.isRunning()) {
+                            AlertDialog.Builder(this)
+                                .setTitle("Remote Touch Needed for High Mode")
+                                .setMessage("Enable 'Companion Remote Touch Control' in Accessibility Settings first (on Android 13+, allow restricted settings in App Info if greyed out).")
+                                .setPositiveButton("Open Accessibility") { _, _ ->
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                }
+                                .setNeutralButton("Continue as Mid") { _, _ ->
+                                    requestScreenCapture(url, id, tok, RemoteCompanionService.SHARE_MID)
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        } else {
+                            requestScreenCapture(url, id, tok, RemoteCompanionService.SHARE_HIGH)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun requestScreenCapture(url: String, id: String, tok: String, level: String) {
+        pendingUrl = url
+        pendingId = id
+        pendingToken = tok
+        pendingShareLevel = level
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+    }
+
+    private fun launchCompanionService(
+        url: String,
+        id: String,
+        tok: String,
+        level: String,
+        projCode: Int?,
+        projData: Intent?
+    ) {
+        val intent = Intent(this, RemoteCompanionService::class.java).apply {
+            putExtra(RemoteCompanionService.EXTRA_RELAY_URL, url)
+            putExtra(RemoteCompanionService.EXTRA_DEVICE_ID, id)
+            putExtra(RemoteCompanionService.EXTRA_TOKEN, tok)
+            putExtra(RemoteCompanionService.EXTRA_SHARE_LEVEL, level)
+            if (projCode != null && projData != null) {
+                putExtra(RemoteCompanionService.EXTRA_PROJECTION_RESULT_CODE, projCode)
+                putExtra(RemoteCompanionService.EXTRA_PROJECTION_DATA, projData)
+            }
+        }
+        ContextCompat.startForegroundService(this, intent)
+        statusText.text = "Status: Starting ($level)..."
     }
 
     override fun onResume() {
@@ -147,19 +241,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePermissionSummary() {
         val locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val bgLocOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
-        } else true
         val callOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+        val smsOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+        val contactsOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         val filesOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
-        val notifListenerOk = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+        val notifOk = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
             ?.contains(packageName) == true
+        val touchOk = RemoteControlAccessibilityService.isRunning()
 
         permSummaryText.text =
-            "Location: ${if (locOk) "OK" else "Missing"} | " +
-            "Bg Loc: ${if (bgLocOk) "OK" else "Allow All Time"} | " +
-            "Call Logs: ${if (callOk) "OK" else "Missing"} | " +
-            "Files: ${if (filesOk) "OK" else "Missing"} | " +
-            "Notif: ${if (notifListenerOk) "OK" else "Missing"}"
+            "Loc:${flag(locOk)} Calls:${flag(callOk)} SMS:${flag(smsOk)} Contacts:${flag(contactsOk)}\n" +
+            "Files:${flag(filesOk)} Notif:${flag(notifOk)} Touch(High):${flag(touchOk)}"
     }
+
+    private fun flag(ok: Boolean) = if (ok) "OK" else "No"
 }
