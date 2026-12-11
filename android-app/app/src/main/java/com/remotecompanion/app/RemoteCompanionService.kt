@@ -30,6 +30,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -65,6 +66,7 @@ class RemoteCompanionService : Service() {
     private var deviceId = ""
     private var token = ""
     private var shareLevel = SHARE_BASIC
+    private val moduleHealth = ConcurrentHashMap<String, JSONObject>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,7 +74,9 @@ class RemoteCompanionService : Service() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (intent?.action == ACTION_STOP) {
             prefs.edit().putBoolean(KEY_SERVICE_ENABLED, false).apply()
+            ServiceHealthWorker.cancel(this)
             shouldRun = false
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -147,7 +151,9 @@ class RemoteCompanionService : Service() {
         }
 
         shouldRun = true
+        isRunning = true
         instance = this
+        ServiceHealthWorker.schedule(this)
         try { acquireWakeLock() } catch (_: Throwable) {}
         try { ActivityMonitor.start(this) } catch (_: Throwable) {}
         try { LocationHandler.startContinuousUpdates(this) } catch (_: Throwable) {}
@@ -383,6 +389,7 @@ class RemoteCompanionService : Service() {
                 "set_clipboard" -> ExtrasHandler.setClipboard(this, msg.optString("text"))
                 "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
                 "get_activity_logs" -> ActivityMonitor.getHistoryJson()
+                "get_module_health" -> getModuleHealthJson()
                 "start_screen" -> {
                     screenMirrorManager?.setStreaming(true)
                     JSONObject().apply { put("type", "screen_state"); put("active", screenMirrorManager != null) }
@@ -414,8 +421,57 @@ class RemoteCompanionService : Service() {
         }
 
         if (reply != null) {
+            val moduleName = moduleForCommand(type)
+            if (moduleName != null) {
+                val replyType = reply.optString("type")
+                if (replyType == "error") {
+                    recordModuleHealth(moduleName, "broken", reply.optString("message", "Unknown error"))
+                } else {
+                    recordModuleHealth(moduleName, "ok", "")
+                }
+            }
             if (requestId.isNotEmpty()) reply.put("requestId", requestId)
             safeSend(reply.toString())
+        }
+    }
+
+    private fun moduleForCommand(type: String): String? = when (type) {
+        "list_files", "download_file", "upload_file" -> "storage"
+        "list_gallery", "get_media_thumb", "get_media_full" -> "gallery"
+        "get_notifications" -> "notifications"
+        "get_location" -> "location"
+        "get_call_logs" -> "calls"
+        "get_sms", "send_sms" -> "sms"
+        "get_contacts" -> "contacts"
+        "get_calendar" -> "calendar"
+        "get_apps" -> "apps"
+        "start_camera" -> "camera"
+        "start_mic" -> "mic"
+        "start_screen", "remote_tap", "remote_swipe", "remote_nav" -> "screen"
+        else -> null
+    }
+
+    private fun recordModuleHealth(module: String, status: String, errorMsg: String) {
+        val prevStatus = moduleHealth[module]?.optString("status")
+        val entry = JSONObject().apply {
+            put("status", status)
+            put("error", errorMsg)
+            put("updatedAt", System.currentTimeMillis())
+        }
+        moduleHealth[module] = entry
+        if (prevStatus != status || status == "broken") {
+            safeSend(getModuleHealthJson().toString())
+        }
+    }
+
+    private fun getModuleHealthJson(): JSONObject {
+        val mapObj = JSONObject()
+        for ((k, v) in moduleHealth) {
+            mapObj.put(k, v)
+        }
+        return JSONObject().apply {
+            put("type", "module_health")
+            put("modules", mapObj)
         }
     }
 
@@ -568,6 +624,7 @@ class RemoteCompanionService : Service() {
 
     override fun onDestroy() {
         shouldRun = false
+        isRunning = false
         isWsConnected = false
         instance = null
         currentStatus = "Stopped"
@@ -616,6 +673,10 @@ class RemoteCompanionService : Service() {
 
         private const val CHANNEL_ID = "remote_companion_channel"
         private const val NOTIFICATION_ID = 1001
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
 
         @Volatile
         var currentStatus: String = "Stopped"

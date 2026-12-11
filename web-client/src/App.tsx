@@ -45,6 +45,7 @@ import type {
   FileEntry,
   InstalledApp,
   MediaItem,
+  ModuleHealthEntry,
   PhoneLocation,
   PhoneNotification,
   ServerMessage,
@@ -120,6 +121,7 @@ interface SessionCache {
   installedApps?: InstalledApp[];
   files?: FileEntry[];
   currentPath?: string;
+  moduleHealth?: Record<string, ModuleHealthEntry>;
 }
 
 function readCache(deviceId: string): SessionCache {
@@ -245,6 +247,9 @@ export default function App() {
   const [clipText, setClipText] = useState('');
   const [openUrlInput, setOpenUrlInput] = useState('');
   const [isRinging, setIsRinging] = useState(false);
+  const [moduleHealth, setModuleHealth] = useState<Record<string, ModuleHealthEntry>>(
+    initialCache.moduleHealth ?? {}
+  );
 
   const wsRef = useRef<WebSocket | null>(null);
   const wantConnectedRef = useRef(false);
@@ -616,6 +621,10 @@ export default function App() {
               return next;
             });
             break;
+          case 'module_health':
+            setModuleHealth(msg.modules);
+            writeCache(deviceId.trim(), { moduleHealth: msg.modules });
+            break;
         }
       };
 
@@ -827,6 +836,11 @@ export default function App() {
     return activityLogs.filter((a) => a.category === activityFilter);
   }, [activityFilter, activityLogs]);
 
+  const brokenModules = useMemo(
+    () => Object.entries(moduleHealth).filter(([, info]) => info.status === 'broken'),
+    [moduleHealth]
+  );
+
   const canCameraMic = deviceInfo ? deviceInfo.shareLevel !== 'basic' : false;
   const canScreen = deviceInfo?.shareLevel === 'high' || deviceInfo?.shareLevel === 'very_high';
   const canTouch = deviceInfo?.shareLevel === 'very_high';
@@ -981,6 +995,17 @@ export default function App() {
                 <span className="pill ok">
                   Share: {deviceInfo.shareLevel.toUpperCase()}
                 </span>
+              )}
+              {brokenModules.length > 0 && (
+                <button
+                  type="button"
+                  className="pill err"
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => setActiveTab('tools')}
+                >
+                  <span className="dot" />
+                  Broken ({brokenModules.length}): {brokenModules.map(([k]) => k).join(', ')}
+                </button>
               )}
             </div>
 
@@ -1930,6 +1955,32 @@ export default function App() {
                         </button>
                       )}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {Object.keys(moduleHealth).length > 0 && (
+                <div className="notif-card" style={{ gap: 10 }}>
+                  <strong>Module Health (Isolated Self-Healing)</strong>
+                  <div className="location-grid">
+                    {Object.entries(moduleHealth).map(([mod, info]) => (
+                      <div key={mod} className="stat-card">
+                        <div className="stat-label" style={{ textTransform: 'uppercase' }}>
+                          {mod}
+                        </div>
+                        <div
+                          className="stat-value"
+                          style={{ color: info.status === 'broken' ? '#ffb3ab' : '#8df0b4' }}
+                        >
+                          {info.status === 'broken' ? 'BROKEN' : 'OK'}
+                        </div>
+                        {info.error && (
+                          <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: 4 }}>
+                            {info.error}
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}

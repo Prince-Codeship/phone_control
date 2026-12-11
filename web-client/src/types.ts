@@ -77,6 +77,12 @@ export interface ActivityLogEntry {
   timestamp: number;
 }
 
+export interface ModuleHealthEntry {
+  status: 'ok' | 'broken';
+  error: string;
+  updatedAt: number;
+}
+
 export interface DeviceInfo {
   model: string;
   androidVersion: string;
@@ -136,4 +142,5 @@ export type ServerMessage =
   | { type: 'camera_state'; active: boolean; facing?: string }
   | { type: 'mic_state'; active: boolean }
   | { type: 'activity_logs_history'; items: ActivityLogEntry[] }
-  | { type: 'activity_event'; item: ActivityLogEntry };
+  | { type: 'activity_event'; item: ActivityLogEntry }
+  | { type: 'module_health'; modules: Record<string, ModuleHealthEntry> };

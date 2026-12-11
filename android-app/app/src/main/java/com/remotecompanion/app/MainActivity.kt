@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.stopButton).setOnClickListener {
             prefs.edit().putBoolean(RemoteCompanionService.KEY_SERVICE_ENABLED, false).apply()
+            ServiceHealthWorker.cancel(this)
             stopService(Intent(this, RemoteCompanionService::class.java))
             statusText.text = "Status: Stopped"
         }
