@@ -32,7 +32,11 @@ import java.util.concurrent.TimeUnit
 class RemoteCompanionService : Service() {
 
     private val client = OkHttpClient.Builder()
-        .pingInterval(25, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val worker = Executors.newFixedThreadPool(2)
@@ -203,11 +207,15 @@ class RemoteCompanionService : Service() {
     private fun connectWebSocket() {
         if (!shouldRun) return
         reconnectScheduled = false
-        webSocket?.cancel()
+        val prev = webSocket
+        webSocket = null
+        prev?.close(1000, "Reconnecting")
 
         val request = Request.Builder().url(relayUrl).build()
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+        var currentWs: WebSocket? = null
+        currentWs = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                if (ws !== webSocket) return
                 val auth = JSONObject().apply {
                     put("type", "auth")
                     put("role", "device")
@@ -219,19 +227,23 @@ class RemoteCompanionService : Service() {
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
+                if (ws !== webSocket) return
                 worker.execute {
                     handleCommand(text)
                 }
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (ws !== webSocket) return
                 scheduleReconnect("Disconnected ($code)")
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (ws !== webSocket) return
                 scheduleReconnect("Reconnecting (${t.message ?: "network"})")
             }
         })
+        webSocket = currentWs
     }
 
     private fun scheduleReconnect(status: String) {

@@ -249,6 +249,25 @@ export default function App() {
   const wsRef = useRef<WebSocket | null>(null);
   const wantConnectedRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
+  const thumbQueueRef = useRef<string[]>([]);
+  const thumbInFlightRef = useRef(0);
+  const lastAutoFetchRef = useRef(0);
+
+  const pumpThumbQueue = useCallback((ws: WebSocket | null) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    while (thumbInFlightRef.current < 3 && thumbQueueRef.current.length > 0) {
+      const id = thumbQueueRef.current.shift();
+      if (!id) break;
+      thumbInFlightRef.current += 1;
+      ws.send(
+        JSON.stringify({
+          type: 'get_media_thumb',
+          id,
+          requestId: crypto.randomUUID(),
+        })
+      );
+    }
+  }, []);
 
   const sendCmd = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -450,25 +469,22 @@ export default function App() {
           case 'gallery_list':
             setMediaItems(msg.items);
             setLoadingGallery(false);
-            for (const item of msg.items) {
-              if (!item.thumbBase64) {
-                ws.send(
-                  JSON.stringify({
-                    type: 'get_media_thumb',
-                    id: item.id,
-                    requestId: crypto.randomUUID(),
-                  })
-                );
-              }
-            }
+            thumbQueueRef.current = msg.items
+              .filter((item) => !item.thumbBase64)
+              .slice(0, 60)
+              .map((item) => item.id);
+            thumbInFlightRef.current = 0;
+            pumpThumbQueue(ws);
             break;
           case 'media_data':
             if (msg.kind === 'thumb') {
+              thumbInFlightRef.current = Math.max(0, thumbInFlightRef.current - 1);
               setMediaItems((prev) =>
                 prev.map((m) =>
                   m.id === msg.id ? { ...m, thumbBase64: msg.dataBase64 } : m
                 )
               );
+              pumpThumbQueue(ws);
             } else {
               setPreviewMedia({
                 id: msg.id,
@@ -618,21 +634,42 @@ export default function App() {
         setErrorMsg('WebSocket connection error. Retrying...');
       };
     },
-    [currentPath, deviceId, playPcmChunk, refreshFiles, relayUrl, token]
+    [currentPath, deviceId, playPcmChunk, pumpThumbQueue, refreshFiles, relayUrl, token]
   );
 
-  // Auto-fetch all session data once phone comes online so no manual refresh is needed
+  // Staggered auto-fetch once phone comes online (30s cooldown prevents reconnect storms)
   useEffect(() => {
     if (!relayConnected || !deviceOnline) return;
-    refreshTools();
+    const now = Date.now();
+    if (now - lastAutoFetchRef.current < 30_000) return;
+    lastAutoFetchRef.current = now;
+
+    sendCmd({ type: 'get_device_info' });
     refreshActivityLogs();
-    refreshNotifications();
-    refreshCallLogs();
-    refreshSms();
-    refreshContacts();
     refreshLocation();
-    refreshFiles(currentPath);
-    refreshGallery();
+
+    const t1 = window.setTimeout(() => {
+      refreshNotifications();
+      refreshCallLogs();
+      refreshSms();
+    }, 300);
+
+    const t2 = window.setTimeout(() => {
+      refreshFiles(currentPath);
+      refreshContacts();
+    }, 700);
+
+    const t3 = window.setTimeout(() => {
+      refreshGallery(60);
+      sendCmd({ type: 'get_calendar' });
+      sendCmd({ type: 'get_apps' });
+    }, 1200);
+
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relayConnected, deviceOnline]);
 
@@ -1024,7 +1061,22 @@ export default function App() {
             </div>
           )}
 
-          {!deviceOnline ? (
+          {!deviceOnline && (
+            <div className="pill warn" style={{ justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10 }}>
+              <span>
+                {relayConnected
+                  ? 'Phone is offline — showing cached session data. Waiting for phone to reconnect...'
+                  : 'Not connected to relay — showing cached session data. Click Connect above.'}
+              </span>
+            </div>
+          )}
+
+          {!deviceOnline &&
+          activityLogs.length === 0 &&
+          notifications.length === 0 &&
+          callLogs.length === 0 &&
+          smsList.length === 0 &&
+          files.length === 0 ? (
             <div className="empty-card">
               <Smartphone size={36} />
               <strong style={{ color: 'var(--text)', fontSize: '1.05rem' }}>
@@ -1034,7 +1086,7 @@ export default function App() {
               </strong>
               <span>
                 {relayConnected
-                  ? 'Open Companion on your phone, tap Start Service, and pick Basic, Mid, or High share level.'
+                  ? 'Open Companion on your phone, tap Start Service, and pick Basic, Mid, High, or Very High.'
                   : 'Verify your Relay URL, Device ID, and Token above, then click Connect.'}
               </span>
             </div>

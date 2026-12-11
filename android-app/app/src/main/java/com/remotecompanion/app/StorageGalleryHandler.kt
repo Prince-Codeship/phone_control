@@ -165,7 +165,7 @@ object StorageGalleryHandler {
         val id = idStr.toLongOrNull() ?: return error("Invalid media id")
         val uri = findMediaUri(context, id) ?: return error("Media not found")
         val bitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.contentResolver.loadThumbnail(uri, Size(320, 320), null)
+            context.contentResolver.loadThumbnail(uri, Size(200, 200), null)
         } else {
             @Suppress("DEPRECATION")
             MediaStore.Images.Thumbnails.getThumbnail(
@@ -177,7 +177,7 @@ object StorageGalleryHandler {
         }
 
         val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 75, out)
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 60, out)
         val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
 
         return JSONObject().apply {
