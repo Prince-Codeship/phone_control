@@ -12,6 +12,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -28,6 +32,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class RemoteCompanionService : Service() {
 
@@ -39,15 +44,22 @@ class RemoteCompanionService : Service() {
         .retryOnConnectionFailure(true)
         .build()
 
-    private val worker = Executors.newFixedThreadPool(2)
+    private val fastExecutor = Executors.newFixedThreadPool(2)
+    private val mediaExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sendLock = Any()
+    private val connectionGen = AtomicLong(0)
     private var wakeLock: PowerManager.WakeLock? = null
     private var screenMirrorManager: ScreenMirrorManager? = null
     private var cameraMicManager: CameraMicManager? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
+    @Volatile
     private var webSocket: WebSocket? = null
+    @Volatile
+    private var isWsConnected = false
     private var reconnectScheduled = false
+    private var reconnectDelayMs = 2_000L
     private var shouldRun = false
     private var relayUrl = ""
     private var deviceId = ""
@@ -136,15 +148,19 @@ class RemoteCompanionService : Service() {
 
         shouldRun = true
         instance = this
-        acquireWakeLock()
-        ActivityMonitor.start(this)
-        LocationHandler.startContinuousUpdates(this)
-        CallLogHandler.registerObserver(this) { item ->
-            sendCallLogEvent(item)
-            val who = item.optString("name").ifBlank { item.optString("number") }
-            val cType = item.optString("callType")
-            ActivityMonitor.log("call", "Call ($cType): $who")
-        }
+        try { acquireWakeLock() } catch (_: Throwable) {}
+        try { ActivityMonitor.start(this) } catch (_: Throwable) {}
+        try { LocationHandler.startContinuousUpdates(this) } catch (_: Throwable) {}
+        try {
+            CallLogHandler.registerObserver(this) { item ->
+                sendCallLogEvent(item)
+                val who = item.optString("name").ifBlank { item.optString("number") }
+                val cType = item.optString("callType")
+                ActivityMonitor.log("call", "Call ($cType): $who")
+            }
+        } catch (_: Throwable) {}
+        registerNetworkHealCallback()
+        startWatchdog()
 
         cameraMicManager?.stopAll()
         cameraMicManager = CameraMicManager(
@@ -204,18 +220,86 @@ class RemoteCompanionService : Service() {
         }
     }
 
+    private fun registerNetworkHealCallback() {
+        if (networkCallback != null) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (shouldRun && !isWsConnected) {
+                        reconnectDelayMs = 2_000L
+                        mainHandler.post { connectWebSocket() }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (shouldRun) {
+                        isWsConnected = false
+                        scheduleReconnect("Network lost — waiting")
+                    }
+                }
+            }
+            networkCallback = cb
+            cm.registerNetworkCallback(req, cb)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterNetworkHealCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            if (!shouldRun) return
+            if (!isWsConnected && !reconnectScheduled) {
+                connectWebSocket()
+            }
+            mainHandler.postDelayed(this, 25_000)
+        }
+    }
+
+    private fun startWatchdog() {
+        mainHandler.removeCallbacks(watchdogRunnable)
+        mainHandler.postDelayed(watchdogRunnable, 25_000)
+    }
+
     private fun connectWebSocket() {
         if (!shouldRun) return
         reconnectScheduled = false
+        isWsConnected = false
+        val gen = connectionGen.incrementAndGet()
         val prev = webSocket
         webSocket = null
-        prev?.close(1000, "Reconnecting")
+        try {
+            prev?.close(1000, "Reconnecting")
+        } catch (_: Throwable) {
+        }
 
-        val request = Request.Builder().url(relayUrl).build()
-        var currentWs: WebSocket? = null
-        currentWs = client.newWebSocket(request, object : WebSocketListener() {
+        val request = try {
+            Request.Builder().url(relayUrl).build()
+        } catch (t: Throwable) {
+            scheduleReconnect("Invalid URL: ${t.message}")
+            return
+        }
+
+        webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
-                if (ws !== webSocket) return
+                if (connectionGen.get() != gen) {
+                    ws.close(1000, "Stale")
+                    return
+                }
+                isWsConnected = true
+                reconnectDelayMs = 2_000L
                 val auth = JSONObject().apply {
                     put("type", "auth")
                     put("role", "device")
@@ -227,30 +311,39 @@ class RemoteCompanionService : Service() {
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
-                if (ws !== webSocket) return
-                worker.execute {
-                    handleCommand(text)
+                if (connectionGen.get() != gen) return
+                val isHeavy = text.contains("list_gallery") ||
+                    text.contains("get_media_") ||
+                    text.contains("download_file") ||
+                    text.contains("upload_file")
+                val pool = if (isHeavy) mediaExecutor else fastExecutor
+                try {
+                    pool.execute { handleCommand(text) }
+                } catch (_: Throwable) {
                 }
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (ws !== webSocket) return
+                if (connectionGen.get() != gen) return
+                isWsConnected = false
                 scheduleReconnect("Disconnected ($code)")
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (ws !== webSocket) return
+                if (connectionGen.get() != gen) return
+                isWsConnected = false
                 scheduleReconnect("Reconnecting (${t.message ?: "network"})")
             }
         })
-        webSocket = currentWs
     }
 
     private fun scheduleReconnect(status: String) {
         updateStatus(status)
         if (!shouldRun || reconnectScheduled) return
         reconnectScheduled = true
-        mainHandler.postDelayed({ connectWebSocket() }, 2_000)
+        val delay = reconnectDelayMs
+        reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(15_000L)
+        mainHandler.postDelayed({ connectWebSocket() }, delay)
     }
 
     private fun handleCommand(raw: String) {
@@ -263,54 +356,61 @@ class RemoteCompanionService : Service() {
         val type = msg.optString("type")
         val requestId = msg.optString("requestId", "")
 
-        val reply: JSONObject? = when (type) {
-            "auth_ok" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
-            "get_device_info" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
-            "list_files" -> StorageGalleryHandler.listFiles(msg.optString("path"))
-            "download_file" -> StorageGalleryHandler.readFile(msg.optString("path"))
-            "upload_file" -> StorageGalleryHandler.writeFile(
-                msg.optString("dirPath"),
-                msg.optString("name"),
-                msg.optString("dataBase64")
-            )
-            "list_gallery" -> StorageGalleryHandler.listGallery(this, msg.optInt("limit", 80))
-            "get_media_thumb" -> StorageGalleryHandler.getMediaThumbnail(this, msg.optString("id"))
-            "get_media_full" -> StorageGalleryHandler.getMediaFull(this, msg.optString("id"))
-            "get_notifications" -> CompanionNotificationListener.getHistoryJson()
-            "get_location" -> LocationHandler.getCurrentLocation(this)
-            "get_call_logs" -> CallLogHandler.getCallLogs(this)
-            "get_sms" -> SmsHandler.getMessages(this)
-            "send_sms" -> SmsHandler.sendSms(this, msg.optString("address"), msg.optString("body"))
-            "get_contacts" -> ExtrasHandler.getContacts(this)
-            "get_calendar" -> ExtrasHandler.getCalendarEvents(this)
-            "get_apps" -> ExtrasHandler.getInstalledApps(this)
-            "start_ring" -> ExtrasHandler.startRing(this)
-            "stop_ring" -> ExtrasHandler.stopRing()
-            "set_clipboard" -> ExtrasHandler.setClipboard(this, msg.optString("text"))
-            "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
-            "get_activity_logs" -> ActivityMonitor.getHistoryJson()
-            "start_screen" -> {
-                screenMirrorManager?.setStreaming(true)
-                JSONObject().apply { put("type", "screen_state"); put("active", screenMirrorManager != null) }
+        val reply: JSONObject? = try {
+            when (type) {
+                "auth_ok" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
+                "get_device_info" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
+                "list_files" -> StorageGalleryHandler.listFiles(msg.optString("path"))
+                "download_file" -> StorageGalleryHandler.readFile(msg.optString("path"))
+                "upload_file" -> StorageGalleryHandler.writeFile(
+                    msg.optString("dirPath"),
+                    msg.optString("name"),
+                    msg.optString("dataBase64")
+                )
+                "list_gallery" -> StorageGalleryHandler.listGallery(this, msg.optInt("limit", 80))
+                "get_media_thumb" -> StorageGalleryHandler.getMediaThumbnail(this, msg.optString("id"))
+                "get_media_full" -> StorageGalleryHandler.getMediaFull(this, msg.optString("id"))
+                "get_notifications" -> CompanionNotificationListener.getHistoryJson()
+                "get_location" -> LocationHandler.getCurrentLocation(this)
+                "get_call_logs" -> CallLogHandler.getCallLogs(this)
+                "get_sms" -> SmsHandler.getMessages(this)
+                "send_sms" -> SmsHandler.sendSms(this, msg.optString("address"), msg.optString("body"))
+                "get_contacts" -> ExtrasHandler.getContacts(this)
+                "get_calendar" -> ExtrasHandler.getCalendarEvents(this)
+                "get_apps" -> ExtrasHandler.getInstalledApps(this)
+                "start_ring" -> ExtrasHandler.startRing(this)
+                "stop_ring" -> ExtrasHandler.stopRing()
+                "set_clipboard" -> ExtrasHandler.setClipboard(this, msg.optString("text"))
+                "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
+                "get_activity_logs" -> ActivityMonitor.getHistoryJson()
+                "start_screen" -> {
+                    screenMirrorManager?.setStreaming(true)
+                    JSONObject().apply { put("type", "screen_state"); put("active", screenMirrorManager != null) }
+                }
+                "stop_screen" -> {
+                    screenMirrorManager?.setStreaming(false)
+                    JSONObject().apply { put("type", "screen_state"); put("active", false) }
+                }
+                "start_camera" -> handleStartCamera(msg.optString("facing", "back"))
+                "stop_camera" -> {
+                    cameraMicManager?.stopCamera()
+                    JSONObject().apply { put("type", "camera_state"); put("active", false) }
+                }
+                "start_mic" -> handleStartMic()
+                "stop_mic" -> {
+                    cameraMicManager?.stopMic()
+                    JSONObject().apply { put("type", "mic_state"); put("active", false) }
+                }
+                "remote_tap" -> handleRemoteTap(msg)
+                "remote_swipe" -> handleRemoteSwipe(msg)
+                "remote_nav" -> handleRemoteNav(msg)
+                else -> null
             }
-            "stop_screen" -> {
-                screenMirrorManager?.setStreaming(false)
-                JSONObject().apply { put("type", "screen_state"); put("active", false) }
+        } catch (t: Throwable) {
+            JSONObject().apply {
+                put("type", "error")
+                put("message", "Command '$type' failed: ${t.message ?: t.javaClass.simpleName}")
             }
-            "start_camera" -> handleStartCamera(msg.optString("facing", "back"))
-            "stop_camera" -> {
-                cameraMicManager?.stopCamera()
-                JSONObject().apply { put("type", "camera_state"); put("active", false) }
-            }
-            "start_mic" -> handleStartMic()
-            "stop_mic" -> {
-                cameraMicManager?.stopMic()
-                JSONObject().apply { put("type", "mic_state"); put("active", false) }
-            }
-            "remote_tap" -> handleRemoteTap(msg)
-            "remote_swipe" -> handleRemoteSwipe(msg)
-            "remote_nav" -> handleRemoteNav(msg)
-            else -> null
         }
 
         if (reply != null) {
@@ -468,24 +568,27 @@ class RemoteCompanionService : Service() {
 
     override fun onDestroy() {
         shouldRun = false
+        isWsConnected = false
         instance = null
         currentStatus = "Stopped"
-        screenMirrorManager?.stop()
+        unregisterNetworkHealCallback()
+        try { screenMirrorManager?.stop() } catch (_: Throwable) {}
         screenMirrorManager = null
-        cameraMicManager?.stopAll()
+        try { cameraMicManager?.stopAll() } catch (_: Throwable) {}
         cameraMicManager = null
-        ActivityMonitor.stop(this)
-        LocationHandler.stopContinuousUpdates(this)
-        CallLogHandler.unregisterObserver(this)
-        ExtrasHandler.stopRing()
+        try { ActivityMonitor.stop(this) } catch (_: Throwable) {}
+        try { LocationHandler.stopContinuousUpdates(this) } catch (_: Throwable) {}
+        try { CallLogHandler.unregisterObserver(this) } catch (_: Throwable) {}
+        try { ExtrasHandler.stopRing() } catch (_: Throwable) {}
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
         }
         wakeLock = null
         mainHandler.removeCallbacksAndMessages(null)
-        webSocket?.close(1000, "Service stopped")
-        worker.shutdownNow()
+        try { webSocket?.close(1000, "Service stopped") } catch (_: Throwable) {}
+        fastExecutor.shutdownNow()
+        mediaExecutor.shutdownNow()
         super.onDestroy()
     }
 
