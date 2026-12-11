@@ -130,6 +130,7 @@ export type ServerMessage =
   | { type: 'clipboard_ack'; ok: boolean }
   | { type: 'open_url_ack'; ok: boolean }
   | { type: 'screen_frame'; dataBase64: string; width: number; height: number }
+  | { type: 'screen_state'; active: boolean }
   | { type: 'camera_frame'; dataBase64: string; facing: string }
   | { type: 'mic_chunk'; dataBase64: string; sampleRate: number }
   | { type: 'camera_state'; active: boolean; facing?: string }

@@ -26,6 +26,14 @@ class ScreenMirrorManager(
     private var handlerThread: HandlerThread? = null
     private var lastFrameMs = 0L
 
+    @Volatile
+    var isStreaming = false
+        private set
+
+    fun setStreaming(enabled: Boolean) {
+        isStreaming = enabled
+    }
+
     fun start(resultCode: Int, data: Intent) {
         stop()
 
@@ -36,13 +44,14 @@ class ScreenMirrorManager(
 
         val srcWidth = metrics.widthPixels.coerceAtLeast(1)
         val srcHeight = metrics.heightPixels.coerceAtLeast(1)
-        val targetWidth = 540
+        val targetWidth = 480
         val targetHeight = (srcHeight * targetWidth / srcWidth).coerceAtLeast(1)
         val density = metrics.densityDpi
 
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = mpm.getMediaProjection(resultCode, data) ?: return
         mediaProjection = projection
+        isStreaming = true
 
         val thread = HandlerThread("ScreenMirrorThread").apply { start() }
         handlerThread = thread
@@ -60,8 +69,9 @@ class ScreenMirrorManager(
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
+                if (!isStreaming) return@setOnImageAvailableListener
                 val now = System.currentTimeMillis()
-                if (now - lastFrameMs < 130) { // ~7-8 FPS cap for smooth relay throughput
+                if (now - lastFrameMs < 65) { // ~15 FPS for smooth, low-latency sync
                     return@setOnImageAvailableListener
                 }
                 lastFrameMs = now
@@ -82,7 +92,7 @@ class ScreenMirrorManager(
                 if (cropped !== bitmap) bitmap.recycle()
 
                 val out = ByteArrayOutputStream()
-                cropped.compress(Bitmap.CompressFormat.JPEG, 55, out)
+                cropped.compress(Bitmap.CompressFormat.JPEG, 50, out)
                 cropped.recycle()
 
                 val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
@@ -106,6 +116,7 @@ class ScreenMirrorManager(
     }
 
     fun stop() {
+        isStreaming = false
         try {
             virtualDisplay?.release()
         } catch (_: Exception) {

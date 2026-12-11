@@ -142,20 +142,24 @@ class RemoteCompanionService : Service() {
         cameraMicManager = CameraMicManager(
             this,
             onCameraFrame = { b64, facing ->
+                val ws = webSocket ?: return@CameraMicManager
+                if (ws.queueSize() > 512 * 1024) return@CameraMicManager
                 val frame = JSONObject().apply {
                     put("type", "camera_frame")
                     put("dataBase64", b64)
                     put("facing", facing)
                 }
-                webSocket?.send(frame.toString())
+                ws.send(frame.toString())
             },
             onMicChunk = { b64, sampleRate ->
+                val ws = webSocket ?: return@CameraMicManager
+                if (ws.queueSize() > 512 * 1024) return@CameraMicManager
                 val chunk = JSONObject().apply {
                     put("type", "mic_chunk")
                     put("dataBase64", b64)
                     put("sampleRate", sampleRate)
                 }
-                webSocket?.send(chunk.toString())
+                ws.send(chunk.toString())
             },
             onError = { errMsg ->
                 val err = JSONObject().apply {
@@ -169,13 +173,15 @@ class RemoteCompanionService : Service() {
         screenMirrorManager?.stop()
         if (hasProjection && projData != null) {
             val mgr = ScreenMirrorManager(this) { b64, w, h ->
+                val ws = webSocket ?: return@ScreenMirrorManager
+                if (ws.queueSize() > 512 * 1024) return@ScreenMirrorManager
                 val frame = JSONObject().apply {
                     put("type", "screen_frame")
                     put("dataBase64", b64)
                     put("width", w)
                     put("height", h)
                 }
-                webSocket?.send(frame.toString())
+                ws.send(frame.toString())
             }
             mgr.start(projResultCode, projData)
             screenMirrorManager = mgr
@@ -260,6 +266,14 @@ class RemoteCompanionService : Service() {
             "set_clipboard" -> ExtrasHandler.setClipboard(this, msg.optString("text"))
             "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
             "get_activity_logs" -> ActivityMonitor.getHistoryJson()
+            "start_screen" -> {
+                screenMirrorManager?.setStreaming(true)
+                JSONObject().apply { put("type", "screen_state"); put("active", screenMirrorManager != null) }
+            }
+            "stop_screen" -> {
+                screenMirrorManager?.setStreaming(false)
+                JSONObject().apply { put("type", "screen_state"); put("active", false) }
+            }
             "start_camera" -> handleStartCamera(msg.optString("facing", "back"))
             "stop_camera" -> {
                 cameraMicManager?.stopCamera()

@@ -129,6 +129,13 @@ export default function App() {
 
   // Screen mirroring state
   const [screenFrame, setScreenFrame] = useState<string | null>(null);
+  const [screenStreaming, setScreenStreaming] = useState(true);
+  const [interactMode, setInteractMode] = useState(true);
+  const [screenFps, setScreenFps] = useState(0);
+  const [tapRipple, setTapRipple] = useState<{ xPct: number; yPct: number; id: number } | null>(
+    null
+  );
+  const frameCountRef = useRef(0);
   const dragStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   // Camera & Mic state
@@ -483,6 +490,11 @@ export default function App() {
             break;
           case 'screen_frame':
             setScreenFrame(msg.dataBase64);
+            setScreenStreaming(true);
+            frameCountRef.current += 1;
+            break;
+          case 'screen_state':
+            setScreenStreaming(msg.active);
             break;
           case 'camera_frame':
             setCameraFrame(msg.dataBase64);
@@ -535,6 +547,14 @@ export default function App() {
   }, [relayConnected, deviceOnline, activeTab]);
 
   useEffect(() => {
+    const fpsTimer = setInterval(() => {
+      setScreenFps(frameCountRef.current);
+      frameCountRef.current = 0;
+    }, 1000);
+    return () => clearInterval(fpsTimer);
+  }, []);
+
+  useEffect(() => {
     if (!relayConnected || !deviceOnline || activeTab !== 'location' || !liveLocation) {
       return;
     }
@@ -582,7 +602,9 @@ export default function App() {
     const start = dragStartRef.current;
     dragStartRef.current = null;
     if (!start) return;
-    if (deviceInfo?.shareLevel !== 'high' && deviceInfo?.shareLevel !== 'very_high') return;
+    if (!interactMode || (deviceInfo?.shareLevel !== 'high' && deviceInfo?.shareLevel !== 'very_high')) {
+      return;
+    }
 
     const rect = e.currentTarget.getBoundingClientRect();
     const endX = (e.clientX - rect.left) / rect.width;
@@ -590,6 +612,8 @@ export default function App() {
     const dist = Math.hypot(endX - start.x, endY - start.y);
 
     if (dist < 0.025) {
+      setTapRipple({ xPct: endX * 100, yPct: endY * 100, id: Date.now() });
+      setTimeout(() => setTapRipple(null), 350);
       sendCmd({ type: 'remote_tap', x: endX, y: endY });
     } else {
       sendCmd({
@@ -986,6 +1010,19 @@ export default function App() {
                 <h2 className="section-title">
                   Live Camera &amp; Microphone ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
                 </h2>
+                <div className="status-group">
+                  <span className={`pill ${cameraActive ? 'ok' : ''}`}>
+                    <span className="dot" />
+                    Camera: {cameraActive ? 'LIVE' : 'OFF'}
+                  </span>
+                  <span className={`pill ${micActive ? 'ok' : ''}`}>
+                    <span className="dot" />
+                    Mic: {micActive ? 'LIVE' : 'OFF'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="toolbar-row">
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   {cameraActive ? (
                     <button onClick={() => sendCmd({ type: 'stop_camera' })}>
@@ -1004,7 +1041,7 @@ export default function App() {
                       if (cameraActive) sendCmd({ type: 'start_camera', facing: next });
                     }}
                   >
-                    <SwitchCamera size={15} /> {cameraFacing === 'back' ? 'Back' : 'Front'}
+                    <SwitchCamera size={15} /> Lens: {cameraFacing === 'back' ? 'Back' : 'Front'}
                   </button>
                   {micActive ? (
                     <button onClick={() => sendCmd({ type: 'stop_mic' })}>
@@ -1012,7 +1049,7 @@ export default function App() {
                     </button>
                   ) : (
                     <button className="secondary" onClick={() => sendCmd({ type: 'start_mic' })}>
-                      <Mic size={15} /> Listen Mic
+                      <Mic size={15} /> Start Mic
                     </button>
                   )}
                 </div>
@@ -1056,7 +1093,47 @@ export default function App() {
                 <h2 className="section-title">
                   Screen &amp; Remote Control ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
                 </h2>
-                {canTouch && (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                  {screenFrame && (
+                    <span className="pill ok">
+                      <span className="dot" /> {screenFps} FPS
+                    </span>
+                  )}
+                  {deviceInfo?.shareLevel !== 'basic' && (
+                    screenStreaming ? (
+                      <button
+                        className="secondary"
+                        onClick={() => sendCmd({ type: 'stop_screen' })}
+                      >
+                        Pause Stream
+                      </button>
+                    ) : (
+                      <button onClick={() => sendCmd({ type: 'start_screen' })}>
+                        Resume Stream
+                      </button>
+                    )
+                  )}
+                  {canTouch && (
+                    <div className="chip-group">
+                      <button
+                        className={`chip ${!interactMode ? 'active' : ''}`}
+                        onClick={() => setInteractMode(false)}
+                      >
+                        Just View
+                      </button>
+                      <button
+                        className={`chip ${interactMode ? 'active' : ''}`}
+                        onClick={() => setInteractMode(true)}
+                      >
+                        Interact
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {canTouch && interactMode && (
+                <div className="toolbar-row">
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button
                       className="secondary"
@@ -1083,8 +1160,8 @@ export default function App() {
                       Shade
                     </button>
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
               {!screenFrame ? (
                 <div className="empty-card">
@@ -1096,30 +1173,51 @@ export default function App() {
                   </strong>
                   <span>
                     On your phone, tap Start Service and choose <strong>Mid</strong> (Screen
-                    Mirroring) or <strong>High</strong> (Mirroring + Remote Touch).
+                    Mirroring) or <strong>High / Very High</strong> (Mirroring + Remote Touch).
                   </span>
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-                  <img
-                    src={`data:image/jpeg;base64,${screenFrame}`}
-                    alt="Live Phone Screen"
-                    draggable={false}
-                    onMouseDown={handleScreenMouseDown}
-                    onMouseUp={handleScreenMouseUp}
-                    style={{
-                      maxHeight: '72vh',
-                      maxWidth: '100%',
-                      borderRadius: 14,
-                      border: '2px solid var(--border)',
-                      cursor: canTouch ? 'crosshair' : 'default',
-                      userSelect: 'none',
-                    }}
-                  />
+                  <div style={{ position: 'relative', display: 'inline-block' }}>
+                    <img
+                      src={`data:image/jpeg;base64,${screenFrame}`}
+                      alt="Live Phone Screen"
+                      draggable={false}
+                      onMouseDown={handleScreenMouseDown}
+                      onMouseUp={handleScreenMouseUp}
+                      style={{
+                        maxHeight: '70vh',
+                        maxWidth: '100%',
+                        borderRadius: 16,
+                        border: '2px solid var(--border)',
+                        cursor: canTouch && interactMode ? 'crosshair' : 'default',
+                        userSelect: 'none',
+                        display: 'block',
+                      }}
+                    />
+                    {tapRipple && (
+                      <span
+                        key={tapRipple.id}
+                        style={{
+                          position: 'absolute',
+                          left: `${tapRipple.xPct}%`,
+                          top: `${tapRipple.yPct}%`,
+                          width: 22,
+                          height: 22,
+                          marginLeft: -11,
+                          marginTop: -11,
+                          borderRadius: '50%',
+                          border: '2px solid #4f8cff',
+                          background: 'rgba(79, 140, 255, 0.35)',
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    )}
+                  </div>
                   <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
-                    {canTouch
-                      ? 'Remote Touch active: Click to tap or drag to swipe directly on the screen.'
-                      : 'Mid Mode active: View-only screen mirroring.'}
+                    {canTouch && interactMode
+                      ? 'Interact Mode: Click to tap or drag to swipe directly on the screen.'
+                      : 'View-Only Mode: Watching live screen without sending touches.'}
                   </span>
                 </div>
               )}
