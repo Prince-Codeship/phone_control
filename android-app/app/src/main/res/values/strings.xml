@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Remote Companion</string>
+    <string name="notification_listener_label">Remote Companion Notification Sync</string>
+</resources>
