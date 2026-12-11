@@ -128,7 +128,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.batteryOptButton).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
         }
     }
 
@@ -140,6 +147,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePermissionSummary() {
         val locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val bgLocOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED
+        } else true
         val callOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
         val filesOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
         val notifListenerOk = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
@@ -147,8 +157,9 @@ class MainActivity : AppCompatActivity() {
 
         permSummaryText.text =
             "Location: ${if (locOk) "OK" else "Missing"} | " +
+            "Bg Loc: ${if (bgLocOk) "OK" else "Allow All Time"} | " +
             "Call Logs: ${if (callOk) "OK" else "Missing"} | " +
             "Files: ${if (filesOk) "OK" else "Missing"} | " +
-            "Notif Sync: ${if (notifListenerOk) "OK" else "Missing"}"
+            "Notif: ${if (notifListenerOk) "OK" else "Missing"}"
     }
 }

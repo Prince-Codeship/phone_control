@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -35,6 +36,7 @@ class RemoteCompanionService : Service() {
 
     private val worker = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private var webSocket: WebSocket? = null
     private var shouldRun = false
@@ -91,6 +93,8 @@ class RemoteCompanionService : Service() {
 
         shouldRun = true
         instance = this
+        acquireWakeLock()
+        LocationHandler.startContinuousUpdates(this)
         CallLogHandler.registerObserver(this) { item ->
             sendCallLogEvent(item)
         }
@@ -238,11 +242,26 @@ class RemoteCompanionService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Companion::ServiceWakeLock").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
     override fun onDestroy() {
         shouldRun = false
         instance = null
         currentStatus = "Stopped"
+        LocationHandler.stopContinuousUpdates(this)
         CallLogHandler.unregisterObserver(this)
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+        wakeLock = null
         mainHandler.removeCallbacksAndMessages(null)
         webSocket?.close(1000, "Service stopped")
         worker.shutdownNow()

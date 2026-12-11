@@ -17,22 +17,73 @@ import java.util.concurrent.TimeUnit
 
 object LocationHandler {
 
-    fun getCurrentLocation(context: Context): JSONObject {
-        val hasFine = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-        val hasCoarse = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
+    @Volatile
+    private var latestLocation: Location? = null
+    private var activeListener: LocationListener? = null
 
-        if (!hasFine && !hasCoarse) {
+    @SuppressLint("MissingPermission")
+    fun startContinuousUpdates(context: Context) {
+        if (activeListener != null) return
+        if (!hasLocationPermission(context)) return
+
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                val prev = latestLocation
+                if (prev == null || location.time >= prev.time) {
+                    latestLocation = location
+                }
+            }
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+
+        activeListener = listener
+        try {
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                lm.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    3_000L,
+                    0f,
+                    listener,
+                    Looper.getMainLooper()
+                )
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                lm.requestLocationUpdates(
+                    LocationManager.NETWORK_PROVIDER,
+                    3_000L,
+                    0f,
+                    listener,
+                    Looper.getMainLooper()
+                )
+            }
+        } catch (_: Exception) {
+            // Ignore if provider unavailable
+        }
+    }
+
+    fun stopContinuousUpdates(context: Context) {
+        val listener = activeListener ?: return
+        activeListener = null
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        try {
+            lm.removeUpdates(listener)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun getCurrentLocation(context: Context): JSONObject {
+        if (!hasLocationPermission(context)) {
             return JSONObject().apply {
                 put("type", "error")
                 put("message", "Location permission not granted on phone")
             }
         }
+
+        // Ensure continuous listener is running if permission was granted after service start
+        startContinuousUpdates(context)
 
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val provider = when {
@@ -48,11 +99,14 @@ object LocationHandler {
             }
         }
 
+        val cached = latestLocation
         val lastKnown = getLastKnown(lm)
-        val fresh = if (lastKnown != null && System.currentTimeMillis() - lastKnown.time < 4_000) {
-            lastKnown
+        val bestRecent = listOfNotNull(cached, lastKnown).maxByOrNull { it.time }
+
+        val fresh = if (bestRecent != null && System.currentTimeMillis() - bestRecent.time < 10_000) {
+            bestRecent
         } else {
-            requestSingleLocation(context, lm, provider) ?: lastKnown
+            requestSingleLocation(context, lm, provider) ?: bestRecent
         }
 
         if (fresh == null) {
@@ -70,6 +124,18 @@ object LocationHandler {
             put("provider", fresh.provider ?: provider)
             put("timestamp", fresh.time)
         }
+    }
+
+    private fun hasLocationPermission(context: Context): Boolean {
+        val hasFine = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return hasFine || hasCoarse
     }
 
     @SuppressLint("MissingPermission")
