@@ -69,7 +69,7 @@ object ExtrasHandler {
         }
     }
 
-    fun getContacts(context: Context, limit: Int = 200): JSONObject {
+    fun getContacts(context: Context, limit: Int = 2000): JSONObject {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.READ_CONTACTS

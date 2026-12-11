@@ -152,6 +152,7 @@ export default function App() {
 
   // Gallery state
   const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
+  const [galleryLimit, setGalleryLimit] = useState(200);
   const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>('all');
   const [gallerySearch, setGallerySearch] = useState('');
   const [loadingGallery, setLoadingGallery] = useState(false);
@@ -215,10 +216,13 @@ export default function App() {
     [sendCmd]
   );
 
-  const refreshGallery = useCallback(() => {
-    setLoadingGallery(true);
-    sendCmd({ type: 'list_gallery', limit: 80 });
-  }, [sendCmd]);
+  const refreshGallery = useCallback(
+    (customLimit?: number) => {
+      setLoadingGallery(true);
+      sendCmd({ type: 'list_gallery', limit: customLimit ?? galleryLimit });
+    },
+    [galleryLimit, sendCmd]
+  );
 
   const refreshNotifications = useCallback(() => {
     sendCmd({ type: 'get_notifications' });
@@ -1124,9 +1128,22 @@ export default function App() {
             <>
               <div className="section-header">
                 <h2 className="section-title">Gallery ({filteredMedia.length})</h2>
-                <button className="secondary" onClick={refreshGallery} disabled={loadingGallery}>
-                  <RefreshCw size={15} /> Refresh
-                </button>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      const next = galleryLimit + 300;
+                      setGalleryLimit(next);
+                      refreshGallery(next);
+                    }}
+                    disabled={loadingGallery}
+                  >
+                    Load More
+                  </button>
+                  <button className="secondary" onClick={() => refreshGallery()} disabled={loadingGallery}>
+                    <RefreshCw size={15} /> Refresh
+                  </button>
+                </div>
               </div>
 
               <div className="toolbar-row">

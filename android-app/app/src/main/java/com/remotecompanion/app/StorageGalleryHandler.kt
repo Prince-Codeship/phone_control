@@ -103,7 +103,7 @@ object StorageGalleryHandler {
         }
     }
 
-    fun listGallery(context: Context, limit: Int = 60): JSONObject {
+    fun listGallery(context: Context, limit: Int = 300): JSONObject {
         val items = JSONArray()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
