@@ -33,6 +33,15 @@ export interface PhoneLocation {
   timestamp: number;
 }
 
+export interface CallLogEntry {
+  id: string;
+  number: string;
+  name: string;
+  callType: 'incoming' | 'outgoing' | 'missed' | 'rejected' | 'other';
+  date: number;
+  duration: number;
+}
+
 export type ServerMessage =
   | { type: 'auth_ok'; role: string; deviceId: string; deviceOnline?: boolean }
   | { type: 'device_status'; online: boolean }
@@ -59,4 +68,6 @@ export type ServerMessage =
     }
   | { type: 'notifications_history'; requestId?: string; items: PhoneNotification[] }
   | { type: 'notification_event'; item: PhoneNotification }
-  | ({ type: 'location_data'; requestId?: string } & PhoneLocation);
+  | ({ type: 'location_data'; requestId?: string } & PhoneLocation)
+  | { type: 'call_logs_history'; requestId?: string; items: CallLogEntry[] }
+  | { type: 'call_log_event'; item: CallLogEntry };

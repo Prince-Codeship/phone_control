@@ -48,8 +48,12 @@ object LocationHandler {
             }
         }
 
-        val fresh = requestSingleLocation(context, lm, provider)
-            ?: getLastKnown(lm)
+        val lastKnown = getLastKnown(lm)
+        val fresh = if (lastKnown != null && System.currentTimeMillis() - lastKnown.time < 4_000) {
+            lastKnown
+        } else {
+            requestSingleLocation(context, lm, provider) ?: lastKnown
+        }
 
         if (fresh == null) {
             return JSONObject().apply {
@@ -103,7 +107,7 @@ object LocationHandler {
             )
         }
 
-        latch.await(8, TimeUnit.SECONDS)
+        latch.await(2500, TimeUnit.MILLISECONDS)
         return result
     }
 

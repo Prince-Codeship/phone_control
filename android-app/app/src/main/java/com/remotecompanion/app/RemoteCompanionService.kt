@@ -91,6 +91,9 @@ class RemoteCompanionService : Service() {
 
         shouldRun = true
         instance = this
+        CallLogHandler.registerObserver(this) { item ->
+            sendCallLogEvent(item)
+        }
         connectWebSocket()
         return START_STICKY
     }
@@ -161,6 +164,7 @@ class RemoteCompanionService : Service() {
             "get_media_full" -> StorageGalleryHandler.getMediaFull(this, msg.optString("id"))
             "get_notifications" -> CompanionNotificationListener.getHistoryJson()
             "get_location" -> LocationHandler.getCurrentLocation(this)
+            "get_call_logs" -> CallLogHandler.getCallLogs(this)
             else -> null
         }
 
@@ -238,6 +242,7 @@ class RemoteCompanionService : Service() {
         shouldRun = false
         instance = null
         currentStatus = "Stopped"
+        CallLogHandler.unregisterObserver(this)
         mainHandler.removeCallbacksAndMessages(null)
         webSocket?.close(1000, "Service stopped")
         worker.shutdownNow()
@@ -270,6 +275,15 @@ class RemoteCompanionService : Service() {
             val svc = instance ?: return
             val payload = JSONObject().apply {
                 put("type", "notification_event")
+                put("item", item)
+            }
+            svc.webSocket?.send(payload.toString())
+        }
+
+        fun sendCallLogEvent(item: JSONObject) {
+            val svc = instance ?: return
+            val payload = JSONObject().apply {
+                put("type", "call_log_event")
                 put("item", item)
             }
             svc.webSocket?.send(payload.toString())

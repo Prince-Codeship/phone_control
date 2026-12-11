@@ -11,6 +11,10 @@ import {
   FolderUp,
   Image as ImageIcon,
   MapPin,
+  Phone,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   RefreshCw,
   Search,
   Settings,
@@ -20,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CallLogEntry,
   FileEntry,
   MediaItem,
   PhoneLocation,
@@ -27,7 +32,7 @@ import type {
   ServerMessage,
 } from './types';
 
-type Tab = 'gallery' | 'storage' | 'notifications' | 'location';
+type Tab = 'gallery' | 'storage' | 'notifications' | 'calls' | 'location';
 type GalleryFilter = 'all' | 'photos' | 'videos';
 
 const STORAGE_ROOT = '/storage/emulated/0';
@@ -64,6 +69,12 @@ function triggerBase64Download(base64: string, filename: string, mimeType: strin
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
 export default function App() {
@@ -109,6 +120,12 @@ export default function App() {
   // Location state
   const [location, setLocation] = useState<PhoneLocation | null>(null);
   const [loadingLocation, setLoadingLocation] = useState(false);
+  const [liveLocation, setLiveLocation] = useState(true);
+
+  // Call logs state
+  const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
+  const [callSearch, setCallSearch] = useState('');
+  const [loadingCalls, setLoadingCalls] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -142,6 +159,11 @@ export default function App() {
   const refreshLocation = useCallback(() => {
     setLoadingLocation(true);
     sendCmd({ type: 'get_location' });
+  }, [sendCmd]);
+
+  const refreshCallLogs = useCallback(() => {
+    setLoadingCalls(true);
+    sendCmd({ type: 'get_call_logs' });
   }, [sendCmd]);
 
   const disconnect = useCallback(() => {
@@ -199,6 +221,7 @@ export default function App() {
             setLoadingFiles(false);
             setLoadingGallery(false);
             setLoadingLocation(false);
+            setLoadingCalls(false);
             break;
           case 'files_list':
             setCurrentPath(msg.path);
@@ -258,6 +281,13 @@ export default function App() {
             });
             setLoadingLocation(false);
             break;
+          case 'call_logs_history':
+            setCallLogs(msg.items);
+            setLoadingCalls(false);
+            break;
+          case 'call_log_event':
+            setCallLogs((prev) => [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 200));
+            break;
         }
       };
 
@@ -278,9 +308,20 @@ export default function App() {
     if (activeTab === 'gallery') refreshGallery();
     else if (activeTab === 'storage') refreshFiles(currentPath);
     else if (activeTab === 'notifications') refreshNotifications();
+    else if (activeTab === 'calls') refreshCallLogs();
     else if (activeTab === 'location' && !location) refreshLocation();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relayConnected, deviceOnline, activeTab]);
+
+  useEffect(() => {
+    if (!relayConnected || !deviceOnline || activeTab !== 'location' || !liveLocation) {
+      return;
+    }
+    const timer = setInterval(() => {
+      refreshLocation();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeTab, deviceOnline, liveLocation, refreshLocation, relayConnected]);
 
   const handleGoUp = () => {
     if (currentPath === '/' || currentPath === STORAGE_ROOT) return;
@@ -348,6 +389,17 @@ export default function App() {
     );
   }, [notifSearch, notifications]);
 
+  const filteredCalls = useMemo(() => {
+    const q = callSearch.trim().toLowerCase();
+    if (!q) return callLogs;
+    return callLogs.filter(
+      (c) =>
+        c.number.toLowerCase().includes(q) ||
+        c.name.toLowerCase().includes(q) ||
+        c.callType.toLowerCase().includes(q)
+    );
+  }, [callLogs, callSearch]);
+
   return (
     <div className="layout">
       <aside className="sidebar">
@@ -389,6 +441,16 @@ export default function App() {
             {notifications.length > 0 && (
               <span className="nav-count">{notifications.length}</span>
             )}
+          </button>
+
+          <button
+            className={`nav-item ${activeTab === 'calls' ? 'active' : ''}`}
+            onClick={() => setActiveTab('calls')}
+          >
+            <span className="nav-item-left">
+              <Phone size={17} /> Call Logs
+            </span>
+            {callLogs.length > 0 && <span className="nav-count">{callLogs.length}</span>}
           </button>
 
           <button
@@ -747,13 +809,74 @@ export default function App() {
                 </div>
               )}
             </>
+          ) : activeTab === 'calls' ? (
+            <>
+              <div className="section-header">
+                <h2 className="section-title">Call Logs ({filteredCalls.length})</h2>
+                <button className="secondary" onClick={refreshCallLogs} disabled={loadingCalls}>
+                  <RefreshCw size={15} /> Refresh
+                </button>
+              </div>
+
+              <div className="toolbar-row">
+                <div className="search-box">
+                  <Search size={15} />
+                  <input
+                    type="text"
+                    placeholder="Search name, number, or type..."
+                    value={callSearch}
+                    onChange={(e) => setCallSearch(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {loadingCalls && callLogs.length === 0 ? (
+                <div className="empty-card">Loading call logs from your phone...</div>
+              ) : filteredCalls.length === 0 ? (
+                <div className="empty-card">
+                  No call logs found. Grant Call Log permission on your phone to view &amp; stream
+                  calls.
+                </div>
+              ) : (
+                <div className="file-list">
+                  {filteredCalls.map((c) => (
+                    <div key={c.id} className="file-row">
+                      <div className="file-main" style={{ cursor: 'default' }}>
+                        {c.callType === 'incoming' ? (
+                          <PhoneIncoming size={18} color="#2ecc71" />
+                        ) : c.callType === 'outgoing' ? (
+                          <PhoneOutgoing size={18} color="#4f8cff" />
+                        ) : (
+                          <PhoneMissed size={18} color="#e74c3c" />
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div className="file-name">{c.name ? `${c.name} (${c.number})` : c.number}</div>
+                          <div className="file-meta">
+                            {c.callType.toUpperCase()} &bull; {formatDuration(c.duration)}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="file-meta">{new Date(c.date).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           ) : (
             <>
               <div className="section-header">
-                <h2 className="section-title">Device Location</h2>
-                <button onClick={refreshLocation} disabled={loadingLocation}>
-                  <RefreshCw size={15} /> {loadingLocation ? 'Locating...' : 'Get Current Location'}
-                </button>
+                <h2 className="section-title">Live Device Location</h2>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    className={liveLocation ? '' : 'secondary'}
+                    onClick={() => setLiveLocation((v) => !v)}
+                  >
+                    {liveLocation ? 'Live 3s: ON' : 'Live 3s: OFF'}
+                  </button>
+                  <button className="secondary" onClick={refreshLocation} disabled={loadingLocation}>
+                    <RefreshCw size={15} /> Refresh Now
+                  </button>
+                </div>
               </div>
 
               {!location ? (
@@ -762,11 +885,29 @@ export default function App() {
                   <span>
                     {loadingLocation
                       ? 'Requesting GPS/Network fix from your phone...'
-                      : 'Click "Get Current Location" to fetch your phone coordinates.'}
+                      : 'Click "Refresh Now" to fetch your phone coordinates.'}
                   </span>
                 </div>
               ) : (
                 <>
+                  <div
+                    style={{
+                      borderRadius: 12,
+                      overflow: 'hidden',
+                      border: '1px solid var(--border)',
+                      height: 360,
+                      background: 'var(--panel)',
+                    }}
+                  >
+                    <iframe
+                      title="Live Phone Location Map"
+                      width="100%"
+                      height="100%"
+                      style={{ border: 0 }}
+                      src={`https://www.openstreetmap.org/export/embed.html?bbox=${location.longitude - 0.005}%2C${location.latitude - 0.005}%2C${location.longitude + 0.005}%2C${location.latitude + 0.005}&layer=mapnik&marker=${location.latitude}%2C${location.longitude}`}
+                    />
+                  </div>
+
                   <div className="location-grid">
                     <div className="stat-card">
                       <div className="stat-label">Coordinates</div>

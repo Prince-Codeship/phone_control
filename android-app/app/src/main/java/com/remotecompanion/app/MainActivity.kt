@@ -3,6 +3,7 @@ package com.remotecompanion.app
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +20,7 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+    private lateinit var permSummaryText: TextView
     private lateinit var relayUrlInput: EditText
     private lateinit var deviceIdInput: EditText
     private lateinit var tokenInput: EditText
@@ -28,10 +30,11 @@ class MainActivity : AppCompatActivity() {
     ) { results ->
         val denied = results.filterValues { !it }.keys
         if (denied.isEmpty()) {
-            Toast.makeText(this, "Permissions granted", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "All requested permissions granted", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(this, "Some permissions were denied: $denied", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Denied: $denied", Toast.LENGTH_LONG).show()
         }
+        updatePermissionSummary()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,6 +42,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
+        permSummaryText = findViewById(R.id.permSummaryText)
         relayUrlInput = findViewById(R.id.relayUrlInput)
         deviceIdInput = findViewById(R.id.deviceIdInput)
         tokenInput = findViewById(R.id.tokenInput)
@@ -78,8 +82,12 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "Status: Stopped"
         }
 
-        findViewById<Button>(R.id.grantMediaButton).setOnClickListener {
-            val perms = mutableListOf<String>()
+        findViewById<Button>(R.id.grantAllButton).setOnClickListener {
+            val perms = mutableListOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+                Manifest.permission.READ_CALL_LOG
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS)
                 perms.add(Manifest.permission.READ_MEDIA_IMAGES)
@@ -112,13 +120,11 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
 
-        findViewById<Button>(R.id.grantLocationButton).setOnClickListener {
-            permissionLauncher.launch(
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                )
-            )
+        findViewById<Button>(R.id.appInfoButton).setOnClickListener {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
         }
 
         findViewById<Button>(R.id.batteryOptButton).setOnClickListener {
@@ -129,5 +135,20 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         statusText.text = "Status: ${RemoteCompanionService.currentStatus}"
+        updatePermissionSummary()
+    }
+
+    private fun updatePermissionSummary() {
+        val locOk = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val callOk = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+        val filesOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
+        val notifListenerOk = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+            ?.contains(packageName) == true
+
+        permSummaryText.text =
+            "Location: ${if (locOk) "OK" else "Missing"} | " +
+            "Call Logs: ${if (callOk) "OK" else "Missing"} | " +
+            "Files: ${if (filesOk) "OK" else "Missing"} | " +
+            "Notif Sync: ${if (notifListenerOk) "OK" else "Missing"}"
     }
 }

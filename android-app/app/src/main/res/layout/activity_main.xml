@@ -96,12 +96,20 @@
             android:textSize="17sp"
             android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/grantMediaButton"
+        <TextView
+            android:id="@+id/permSummaryText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="1. Grant Notifications &amp; Gallery Access" />
+            android:layout_marginTop="6dp"
+            android:text=""
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/grantAllButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Grant All Permissions (Gallery, Location, Call Logs, Notif)" />
 
         <Button
             android:id="@+id/grantAllFilesButton"
@@ -118,11 +126,11 @@
             android:text="3. Enable Notification Sync in Settings" />
 
         <Button
-            android:id="@+id/grantLocationButton"
+            android:id="@+id/appInfoButton"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="4. Grant Location Access (Find My Phone)" />
+            android:text="4. Open App Info (Allow Restricted Settings)" />
 
         <Button
             android:id="@+id/batteryOptButton"
