@@ -100,8 +100,16 @@ class RemoteCompanionService : Service() {
                 Manifest.permission.ACCESS_COARSE_LOCATION
             ) == PackageManager.PERMISSION_GRANTED
 
+            val fromActivity = intent?.getBooleanExtra(EXTRA_FROM_ACTIVITY, false) ?: false
+            val hasBgLoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.ACCESS_BACKGROUND_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+            } else true
+
             var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm && (fromActivity || hasBgLoc)) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             }
             if (hasProjection) {
@@ -461,6 +469,7 @@ class RemoteCompanionService : Service() {
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_TOKEN = "extra_token"
         const val EXTRA_SHARE_LEVEL = "extra_share_level"
+        const val EXTRA_FROM_ACTIVITY = "extra_from_activity"
         const val EXTRA_PROJECTION_RESULT_CODE = "extra_proj_result_code"
         const val EXTRA_PROJECTION_DATA = "extra_proj_data"
         const val ACTION_STOP = "com.remotecompanion.app.STOP"

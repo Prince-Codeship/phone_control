@@ -246,6 +246,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(RemoteCompanionService.EXTRA_DEVICE_ID, id)
             putExtra(RemoteCompanionService.EXTRA_TOKEN, tok)
             putExtra(RemoteCompanionService.EXTRA_SHARE_LEVEL, level)
+            putExtra(RemoteCompanionService.EXTRA_FROM_ACTIVITY, true)
             if (projCode != null && projData != null) {
                 putExtra(RemoteCompanionService.EXTRA_PROJECTION_RESULT_CODE, projCode)
                 putExtra(RemoteCompanionService.EXTRA_PROJECTION_DATA, projData)
