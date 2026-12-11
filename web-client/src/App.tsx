@@ -116,7 +116,7 @@ export default function App() {
     () => localStorage.getItem('mrc_deviceId') || 'my-phone'
   );
   const [token, setToken] = useState(
-    () => localStorage.getItem('mrc_token') || 'changeme-secret-token'
+    () => localStorage.getItem('mrc_token') || '24273114'
   );
 
   const [relayConnected, setRelayConnected] = useState(false);

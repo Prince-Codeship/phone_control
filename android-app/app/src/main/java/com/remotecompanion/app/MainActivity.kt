@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(RemoteCompanionService.PREFS_NAME, Context.MODE_PRIVATE)
         relayUrlInput.setText(prefs.getString(RemoteCompanionService.KEY_RELAY_URL, "wss://phone-control-fn58.onrender.com"))
         deviceIdInput.setText(prefs.getString(RemoteCompanionService.KEY_DEVICE_ID, "my-phone"))
-        tokenInput.setText(prefs.getString(RemoteCompanionService.KEY_TOKEN, "changeme-secret-token"))
+        tokenInput.setText(prefs.getString(RemoteCompanionService.KEY_TOKEN, "24273114"))
 
         findViewById<Button>(R.id.startButton).setOnClickListener {
             val url = relayUrlInput.text.toString().trim()
