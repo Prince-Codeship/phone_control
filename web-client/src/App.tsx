@@ -6,15 +6,22 @@ import {
   Folder,
   FolderUp,
   Image as ImageIcon,
+  MapPin,
   RefreshCw,
   Smartphone,
   Upload,
   Video,
   X,
 } from 'lucide-react';
-import type { FileEntry, MediaItem, PhoneNotification, ServerMessage } from './types';
+import type {
+  FileEntry,
+  MediaItem,
+  PhoneLocation,
+  PhoneNotification,
+  ServerMessage,
+} from './types';
 
-type Tab = 'gallery' | 'storage' | 'notifications';
+type Tab = 'gallery' | 'storage' | 'notifications' | 'location';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -78,6 +85,10 @@ export default function App() {
   // Notifications state
   const [notifications, setNotifications] = useState<PhoneNotification[]>([]);
 
+  // Location state
+  const [location, setLocation] = useState<PhoneLocation | null>(null);
+  const [loadingLocation, setLoadingLocation] = useState(false);
+
   const wsRef = useRef<WebSocket | null>(null);
 
   const sendCmd = useCallback((payload: Record<string, unknown>) => {
@@ -105,6 +116,11 @@ export default function App() {
 
   const refreshNotifications = useCallback(() => {
     sendCmd({ type: 'get_notifications' });
+  }, [sendCmd]);
+
+  const refreshLocation = useCallback(() => {
+    setLoadingLocation(true);
+    sendCmd({ type: 'get_location' });
   }, [sendCmd]);
 
   const disconnect = useCallback(() => {
@@ -158,6 +174,7 @@ export default function App() {
             setErrorMsg(msg.message);
             setLoadingFiles(false);
             setLoadingGallery(false);
+            setLoadingLocation(false);
             break;
           case 'files_list':
             setCurrentPath(msg.path);
@@ -210,6 +227,16 @@ export default function App() {
           case 'notification_event':
             setNotifications((prev) => [msg.item, ...prev].slice(0, 200));
             break;
+          case 'location_data':
+            setLocation({
+              latitude: msg.latitude,
+              longitude: msg.longitude,
+              accuracy: msg.accuracy,
+              provider: msg.provider,
+              timestamp: msg.timestamp,
+            });
+            setLoadingLocation(false);
+            break;
         }
       };
 
@@ -231,6 +258,7 @@ export default function App() {
     if (activeTab === 'gallery') refreshGallery();
     else if (activeTab === 'storage') refreshFiles(currentPath);
     else if (activeTab === 'notifications') refreshNotifications();
+    else if (activeTab === 'location') refreshLocation();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relayConnected, deviceOnline, activeTab]);
 
@@ -328,6 +356,12 @@ export default function App() {
           onClick={() => setActiveTab('notifications')}
         >
           <Bell size={16} /> Notifications ({notifications.length})
+        </button>
+        <button
+          className={`tab ${activeTab === 'location' ? 'active' : ''}`}
+          onClick={() => setActiveTab('location')}
+        >
+          <MapPin size={16} /> Location
         </button>
       </nav>
 
@@ -445,7 +479,7 @@ export default function App() {
               </div>
             )}
           </>
-        ) : (
+            ) : activeTab === 'notifications' ? (
           <>
             <div className="toolbar">
               <span>Live Phone Notifications</span>
@@ -474,6 +508,51 @@ export default function App() {
                     <div className="notif-text">{n.text}</div>
                   </div>
                 ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="toolbar">
+              <span>Device Location (Find My Phone)</span>
+              <button className="secondary" onClick={refreshLocation} disabled={loadingLocation}>
+                <RefreshCw size={15} /> {loadingLocation ? 'Locating...' : 'Get Current Location'}
+              </button>
+            </div>
+            {!location ? (
+              <div className="empty">
+                {loadingLocation
+                  ? 'Requesting GPS/Network location from phone...'
+                  : 'Click "Get Current Location" to fetch your phone coordinates.'}
+              </div>
+            ) : (
+              <div className="notif-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="notif-title">
+                  {location.latitude.toFixed(6)}, {location.longitude.toFixed(6)}
+                </div>
+                <div className="notif-text">
+                  Accuracy: ±{Math.round(location.accuracy)} m &bull; Provider: {location.provider}
+                  <br />
+                  Updated: {new Date(location.timestamp).toLocaleString()}
+                </div>
+                <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+                  <a
+                    href={`https://maps.google.com/?q=${location.latitude},${location.longitude}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: '#4f8cff' }}
+                  >
+                    Open in Google Maps
+                  </a>
+                  <a
+                    href={`https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}#map=16/${location.latitude}/${location.longitude}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: '#4f8cff' }}
+                  >
+                    Open in OpenStreetMap
+                  </a>
+                </div>
               </div>
             )}
           </>

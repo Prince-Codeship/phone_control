@@ -110,6 +110,15 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.grantNotifListenerButton).setOnClickListener {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
+
+        findViewById<Button>(R.id.grantLocationButton).setOnClickListener {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
     }
 
     override fun onResume() {

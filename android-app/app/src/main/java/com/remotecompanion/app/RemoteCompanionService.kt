@@ -1,5 +1,6 @@
 package com.remotecompanion.app
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,12 +8,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -61,11 +64,21 @@ class RemoteCompanionService : Service() {
         createNotificationChannel()
         val notification = buildNotification("Connecting to relay...")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
+            val hasLocPerm = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
+            }
+            startForeground(NOTIFICATION_ID, notification, fgsType)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -141,6 +154,7 @@ class RemoteCompanionService : Service() {
             "get_media_thumb" -> StorageGalleryHandler.getMediaThumbnail(this, msg.optString("id"))
             "get_media_full" -> StorageGalleryHandler.getMediaFull(this, msg.optString("id"))
             "get_notifications" -> CompanionNotificationListener.getHistoryJson()
+            "get_location" -> LocationHandler.getCurrentLocation(this)
             else -> null
         }
 

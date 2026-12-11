@@ -25,6 +25,14 @@ export interface PhoneNotification {
   timestamp: number;
 }
 
+export interface PhoneLocation {
+  latitude: number;
+  longitude: number;
+  accuracy: number;
+  provider: string;
+  timestamp: number;
+}
+
 export type ServerMessage =
   | { type: 'auth_ok'; role: string; deviceId: string; deviceOnline?: boolean }
   | { type: 'device_status'; online: boolean }
@@ -50,4 +58,5 @@ export type ServerMessage =
       dataBase64: string;
     }
   | { type: 'notifications_history'; requestId?: string; items: PhoneNotification[] }
-  | { type: 'notification_event'; item: PhoneNotification };
+  | { type: 'notification_event'; item: PhoneNotification }
+  | ({ type: 'location_data'; requestId?: string } & PhoneLocation);

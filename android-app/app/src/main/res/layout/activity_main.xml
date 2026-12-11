@@ -116,5 +116,12 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="3. Enable Notification Sync in Settings" />
+
+        <Button
+            android:id="@+id/grantLocationButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="4. Grant Location Access (Find My Phone)" />
     </LinearLayout>
 </ScrollView>
