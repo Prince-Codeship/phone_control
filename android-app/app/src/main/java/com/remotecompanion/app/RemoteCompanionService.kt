@@ -1,6 +1,7 @@
 package com.remotecompanion.app
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
@@ -43,12 +45,14 @@ class RemoteCompanionService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (intent?.action == ACTION_STOP) {
+            prefs.edit().putBoolean(KEY_SERVICE_ENABLED, false).apply()
+            shouldRun = false
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         relayUrl = intent?.getStringExtra(EXTRA_RELAY_URL)
             ?: prefs.getString(KEY_RELAY_URL, "") ?: ""
         deviceId = intent?.getStringExtra(EXTRA_DEVICE_ID)
@@ -60,6 +64,8 @@ class RemoteCompanionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        prefs.edit().putBoolean(KEY_SERVICE_ENABLED, true).apply()
 
         createNotificationChannel()
         val notification = buildNotification("Connecting to relay...")
@@ -208,6 +214,26 @@ class RemoteCompanionService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (shouldRun && prefs.getBoolean(KEY_SERVICE_ENABLED, false)) {
+            val restartIntent = Intent(applicationContext, RemoteCompanionService::class.java)
+            val pendingIntent = PendingIntent.getForegroundService(
+                applicationContext,
+                2,
+                restartIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            alarmManager.set(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + 1_500,
+                pendingIntent
+            )
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         shouldRun = false
         instance = null
@@ -223,6 +249,7 @@ class RemoteCompanionService : Service() {
         const val KEY_RELAY_URL = "relay_url"
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_TOKEN = "token"
+        const val KEY_SERVICE_ENABLED = "service_enabled"
 
         const val EXTRA_RELAY_URL = "extra_relay_url"
         const val EXTRA_DEVICE_ID = "extra_device_id"

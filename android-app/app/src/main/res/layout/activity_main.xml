@@ -123,5 +123,12 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="4. Grant Location Access (Find My Phone)" />
+
+        <Button
+            android:id="@+id/batteryOptButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="5. Set Battery to Unrestricted (Keep Alive)" />
     </LinearLayout>
 </ScrollView>

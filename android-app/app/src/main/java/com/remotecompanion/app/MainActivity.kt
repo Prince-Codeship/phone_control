@@ -73,6 +73,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.stopButton).setOnClickListener {
+            prefs.edit().putBoolean(RemoteCompanionService.KEY_SERVICE_ENABLED, false).apply()
             stopService(Intent(this, RemoteCompanionService::class.java))
             statusText.text = "Status: Stopped"
         }
@@ -118,6 +119,10 @@ class MainActivity : AppCompatActivity() {
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 )
             )
+        }
+
+        findViewById<Button>(R.id.batteryOptButton).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
     }
 
