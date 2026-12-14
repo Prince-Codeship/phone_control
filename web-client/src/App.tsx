@@ -806,6 +806,9 @@ export default function App() {
             setModuleHealth(msg.modules);
             writeCache(deviceId.trim(), { moduleHealth: msg.modules });
             break;
+          case 'store_cleared':
+            setInfoMsg('Encrypted server vault cleared.');
+            break;
         }
       };
 
@@ -1240,6 +1243,12 @@ export default function App() {
                   Share: {deviceInfo.shareLevel.toUpperCase()}
                 </span>
               )}
+              {relayConnected && (
+                <span className="pill ok">
+                  <span className="dot" />
+                  E2EE: AES-256-GCM
+                </span>
+              )}
               {brokenModules.length > 0 && (
                 <button
                   type="button"
@@ -1254,6 +1263,31 @@ export default function App() {
             </div>
 
             <div className="topbar-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={async () => {
+                  const hash = await deriveRelayAuthToken(token.trim());
+                  await navigator.clipboard.writeText(hash);
+                  setInfoMsg('Copied RELAY_AUTH_HASH for Render environment variables.');
+                }}
+              >
+                Copy Auth Hash
+              </button>
+              {relayConnected && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => {
+                    const ws = wsRef.current;
+                    if (ws && ws.readyState === WebSocket.OPEN) {
+                      ws.send(JSON.stringify({ type: 'clear_encrypted_store' }));
+                    }
+                  }}
+                >
+                  Clear Vault
+                </button>
+              )}
               <button
                 type="button"
                 className="secondary"

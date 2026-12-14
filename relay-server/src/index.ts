@@ -1,8 +1,15 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const PORT = Number(process.env.PORT ?? 8080);
+const DATA_DIR = process.env.RELAY_DATA_DIR ?? path.resolve(process.cwd(), 'data');
+const PINNED_DEVICE_ID = process.env.RELAY_DEVICE_ID?.trim() || '';
+const PINNED_AUTH_HASH_HEX = process.env.RELAY_AUTH_HASH?.trim().toLowerCase() || '';
+const MAX_STORED_ENVELOPES = 500;
+const MAX_ENVELOPE_BYTES = 512 * 1024; // Store up to 512 KB per envelope (events/logs/location/sms/small payloads)
 
 type Role = 'device' | 'client';
 
@@ -11,6 +18,13 @@ interface AuthMessage {
   role: Role;
   deviceId: string;
   token: string;
+}
+
+interface EncryptedEnvelope {
+  type: 'e2ee';
+  iv: string;
+  ct: string;
+  storedAt: number;
 }
 
 interface DeviceSession {
@@ -24,8 +38,10 @@ interface PendingClient {
   tokenHash: Buffer;
 }
 
+fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
+
 const devices = new Map<string, DeviceSession>();
-const pendingClients = new Map<string, PendingClient>(); // Strict 1-to-1 waiting slot
+const pendingClients = new Map<string, PendingClient>();
 const socketMeta = new WeakMap<
   WebSocket,
   { role: Role; deviceId: string; ip: string; msgCount: number; windowStart: number }
@@ -44,6 +60,59 @@ const MSG_WINDOW_MS = 1_000;
 const MAX_MSGS_PER_SEC_DEVICE = 80;
 const MAX_MSGS_PER_SEC_CLIENT = 45;
 
+function storePathFor(deviceId: string): string {
+  const safeId = crypto.createHash('sha256').update(deviceId, 'utf8').digest('hex').slice(0, 24);
+  return path.join(DATA_DIR, `vault_${safeId}.json`);
+}
+
+function loadEnvelopes(deviceId: string): EncryptedEnvelope[] {
+  const file = storePathFor(deviceId);
+  try {
+    if (!fs.existsSync(file)) return [];
+    const raw = fs.readFileSync(file, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as EncryptedEnvelope[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveEnvelopes(deviceId: string, list: EncryptedEnvelope[]): void {
+  const file = storePathFor(deviceId);
+  try {
+    fs.writeFileSync(file, JSON.stringify(list), { mode: 0o600 });
+  } catch {
+    // Ignore disk write errors
+  }
+}
+
+function appendEncryptedEnvelope(deviceId: string, msg: Record<string, unknown>): void {
+  if (msg.type !== 'e2ee' || typeof msg.iv !== 'string' || typeof msg.ct !== 'string') {
+    return; // Never store unencrypted payloads
+  }
+  if (msg.ct.length > MAX_ENVELOPE_BYTES) {
+    return; // Skip huge binary frames (camera/screen/file downloads) from offline vault
+  }
+  const list = loadEnvelopes(deviceId);
+  list.push({
+    type: 'e2ee',
+    iv: msg.iv,
+    ct: msg.ct,
+    storedAt: Date.now(),
+  });
+  if (list.length > MAX_STORED_ENVELOPES) {
+    list.splice(0, list.length - MAX_STORED_ENVELOPES);
+  }
+  saveEnvelopes(deviceId, list);
+}
+
+function replayStoredEnvelopes(ws: WebSocket, deviceId: string): void {
+  const list = loadEnvelopes(deviceId);
+  for (const env of list) {
+    sendJson(ws, { type: 'e2ee', iv: env.iv, ct: env.ct });
+  }
+}
+
 function getClientIp(req: http.IncomingMessage): string {
   const xff = req.headers['x-forwarded-for'];
   if (typeof xff === 'string' && xff.trim()) {
@@ -58,6 +127,23 @@ function hashToken(token: string): Buffer {
 
 function tokensEqual(a: Buffer, b: Buffer): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function verifyPinnedCredentials(deviceId: string, token: string): boolean {
+  if (PINNED_DEVICE_ID && deviceId !== PINNED_DEVICE_ID) {
+    return false;
+  }
+  if (PINNED_AUTH_HASH_HEX) {
+    if (!/^[0-9a-f]{64}$/.test(PINNED_AUTH_HASH_HEX)) return false;
+    const expected = Buffer.from(PINNED_AUTH_HASH_HEX, 'hex');
+    const provided = Buffer.from(token.toLowerCase(), 'hex');
+    // Support either raw relayAuthToken (64-hex SHA256) or hashing if non-hex
+    if (provided.length === 32 && /^[0-9a-f]{64}$/i.test(token)) {
+      return tokensEqual(provided, expected);
+    }
+    return tokensEqual(hashToken(token), expected);
+  }
+  return true;
 }
 
 function isIpBanned(ip: string): boolean {
@@ -109,7 +195,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Mobile Remote Companion Relay Server');
+  res.end('Mobile Remote Companion Encrypted Relay');
 });
 
 const wss = new WebSocketServer({
@@ -203,6 +289,13 @@ wss.on('connection', (ws, req) => {
         return;
       }
 
+      if (!verifyPinnedCredentials(deviceId, token)) {
+        recordAuthFailure(ip);
+        sendJson(ws, { type: 'error', message: 'Unauthorized device or token' });
+        ws.close(4004, 'Forbidden');
+        return;
+      }
+
       clearTimeout(authTimeout);
       const tokenHash = hashToken(token);
 
@@ -220,7 +313,6 @@ wss.on('connection', (ws, req) => {
           existing.ws.close(4000, 'Replaced by new device connection');
         }
 
-        // Pair waiting 1-to-1 client if token matches
         const waiting = pendingClients.get(deviceId);
         if (waiting) {
           if (tokensEqual(waiting.tokenHash, tokenHash) && waiting.ws.readyState === WebSocket.OPEN) {
@@ -268,6 +360,7 @@ wss.on('connection', (ws, req) => {
           session.client = ws;
           socketMeta.set(ws, { role: 'client', deviceId, ip, msgCount: 0, windowStart: Date.now() });
           sendJson(ws, { type: 'auth_ok', role: 'client', deviceId, deviceOnline: true });
+          replayStoredEnvelopes(ws, deviceId);
           console.log(`[relay] 1-to-1 client connected to online device: ${deviceId}`);
         } else {
           const waiting = pendingClients.get(deviceId);
@@ -283,6 +376,7 @@ wss.on('connection', (ws, req) => {
           pendingClients.set(deviceId, { ws, tokenHash });
           socketMeta.set(ws, { role: 'client', deviceId, ip, msgCount: 0, windowStart: Date.now() });
           sendJson(ws, { type: 'auth_ok', role: 'client', deviceId, deviceOnline: false });
+          replayStoredEnvelopes(ws, deviceId);
           console.log(`[relay] 1-to-1 client waiting for offline device: ${deviceId}`);
         }
       }
@@ -302,8 +396,13 @@ wss.on('connection', (ws, req) => {
       return;
     }
 
-    // Authenticated 1-to-1 message routing (relay does not inspect E2EE payloads)
     if (meta.role === 'client') {
+      if (msg.type === 'clear_encrypted_store') {
+        saveEnvelopes(meta.deviceId, []);
+        sendJson(ws, { type: 'store_cleared', ok: true });
+        return;
+      }
+
       const session = devices.get(meta.deviceId);
       if (!session || session.ws.readyState !== WebSocket.OPEN) {
         sendJson(ws, {
@@ -318,6 +417,9 @@ wss.on('connection', (ws, req) => {
       const session = devices.get(meta.deviceId);
       if (session?.client && session.client.readyState === WebSocket.OPEN) {
         sendJson(session.client, msg);
+      } else {
+        // PC is offline: store opaque E2EE envelope in encrypted vault for replay on next PC connect
+        appendEncryptedEnvelope(meta.deviceId, msg);
       }
     }
   });
@@ -359,5 +461,5 @@ wss.on('connection', (ws, req) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[relay] Hardened 1-to-1 Relay listening on http://0.0.0.0:${PORT}`);
+  console.log(`[relay] Encrypted 1-to-1 Backend listening on http://0.0.0.0:${PORT}`);
 });

@@ -150,4 +150,5 @@ export type ServerMessage =
   | { type: 'mic_state'; active: boolean }
   | { type: 'activity_logs_history'; items: ActivityLogEntry[] }
   | { type: 'activity_event'; item: ActivityLogEntry }
-  | { type: 'module_health'; modules: Record<string, ModuleHealthEntry> };
+  | { type: 'module_health'; modules: Record<string, ModuleHealthEntry> }
+  | { type: 'store_cleared'; ok: boolean };

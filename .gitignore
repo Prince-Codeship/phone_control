@@ -1,6 +1,7 @@
 # Node / Web / Relay
 node_modules/
 dist/
+relay-server/data/
 .env
 .env.*
 *.log
