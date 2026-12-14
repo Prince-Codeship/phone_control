@@ -33,6 +33,13 @@ export interface PhoneLocation {
   timestamp: number;
 }
 
+export interface BufferedCameraFrame {
+  id: number;
+  dataBase64: string;
+  receivedAt: number;
+  facing: string;
+}
+
 export interface CallLogEntry {
   id: string;
   number: string;

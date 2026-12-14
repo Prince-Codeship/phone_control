@@ -34,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.SecretKey
 
 class RemoteCompanionService : Service() {
 
@@ -65,6 +66,9 @@ class RemoteCompanionService : Service() {
     private var relayUrl = ""
     private var deviceId = ""
     private var token = ""
+    private var relayAuthToken = ""
+    @Volatile
+    private var e2eeKey: SecretKey? = null
     private var shareLevel = SHARE_BASIC
     private val moduleHealth = ConcurrentHashMap<String, JSONObject>()
 
@@ -94,6 +98,9 @@ class RemoteCompanionService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        relayAuthToken = E2eeCrypto.deriveRelayAuthToken(token)
+        e2eeKey = E2eeCrypto.deriveAesKey(token, deviceId)
 
         val projResultCode = intent?.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
             ?: Activity.RESULT_CANCELED
@@ -215,12 +222,22 @@ class RemoteCompanionService : Service() {
         return START_STICKY
     }
 
-    private fun safeSend(text: String, isMediaFrame: Boolean = false) {
+    private fun safeSend(text: String, isMediaFrame: Boolean = false, encrypt: Boolean = true) {
+        val outbound = if (encrypt) {
+            val key = e2eeKey ?: return
+            try {
+                E2eeCrypto.encryptEnvelope(text, key)
+            } catch (_: Throwable) {
+                return
+            }
+        } else {
+            text
+        }
         synchronized(sendLock) {
             val ws = webSocket ?: return
             if (isMediaFrame && ws.queueSize() > 256 * 1024) return
             try {
-                ws.send(text)
+                ws.send(outbound)
             } catch (_: Exception) {
             }
         }
@@ -310,10 +327,10 @@ class RemoteCompanionService : Service() {
                     put("type", "auth")
                     put("role", "device")
                     put("deviceId", deviceId)
-                    put("token", token)
+                    put("token", relayAuthToken)
                 }
-                safeSend(auth.toString())
-                updateStatus("Connected ($shareLevel) • $deviceId")
+                safeSend(auth.toString(), encrypt = false)
+                updateStatus("Connected ($shareLevel • E2EE) • $deviceId")
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
@@ -353,10 +370,26 @@ class RemoteCompanionService : Service() {
     }
 
     private fun handleCommand(raw: String) {
-        val msg = try {
+        val outer = try {
             JSONObject(raw)
         } catch (_: Exception) {
             return
+        }
+
+        val msg: JSONObject = if (outer.optString("type") == "e2ee") {
+            val key = e2eeKey ?: return
+            val plain = E2eeCrypto.decryptEnvelope(
+                outer.optString("iv"),
+                outer.optString("ct"),
+                key
+            ) ?: return
+            try {
+                JSONObject(plain)
+            } catch (_: Exception) {
+                return
+            }
+        } else {
+            outer
         }
 
         val type = msg.optString("type")

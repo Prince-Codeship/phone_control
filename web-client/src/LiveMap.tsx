@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { Crosshair } from 'lucide-react';
+import { Crosshair, Maximize2, Minimize2 } from 'lucide-react';
 import type { PhoneLocation } from './types';
 
 interface LiveMapProps {
@@ -28,6 +28,16 @@ export default function LiveMap({ location }: LiveMapProps) {
   const markerRef = useRef<L.Marker | null>(null);
   const circleRef = useRef<L.Circle | null>(null);
   const [autoFollow, setAutoFollow] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const updateFullscreen = () => {
+      setIsFullscreen(document.fullscreenElement === containerRef.current);
+      window.setTimeout(() => mapRef.current?.invalidateSize(), 100);
+    };
+    document.addEventListener('fullscreenchange', updateFullscreen);
+    return () => document.removeEventListener('fullscreenchange', updateFullscreen);
+  }, []);
 
   // Initialize Leaflet map once
   useEffect(() => {
@@ -73,6 +83,21 @@ export default function LiveMap({ location }: LiveMapProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => mapRef.current?.invalidateSize({ pan: false }));
+    });
+    observer.observe(container);
+    return () => {
+      observer.disconnect();
+      window.cancelAnimationFrame(frame);
+    };
+  }, []);
+
   // Update ONLY the pin and accuracy circle when location changes (never reset zoom)
   useEffect(() => {
     const map = mapRef.current;
@@ -96,35 +121,58 @@ export default function LiveMap({ location }: LiveMapProps) {
     map.panTo([location.latitude, location.longitude], { animate: true });
   };
 
+  const toggleFullscreen = async () => {
+    const container = containerRef.current;
+    if (!container) return;
+    try {
+      if (document.fullscreenElement === container) {
+        await document.exitFullscreen();
+      } else if (!document.fullscreenElement) {
+        await container.requestFullscreen();
+      }
+    } catch {
+      // Fullscreen can be unavailable in embedded or restricted browser contexts.
+    }
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+    <div className="live-map-panel">
+      <div className="map-controls">
         <button
           type="button"
           className={autoFollow ? '' : 'secondary'}
-          onClick={() => setAutoFollow((v) => !v)}
+          aria-pressed={autoFollow}
+          onClick={() => setAutoFollow((value) => !value)}
         >
-          Auto-Follow Pin: {autoFollow ? 'ON' : 'OFF'}
+          <span className="map-follow-desktop">Auto-Follow Pin: {autoFollow ? 'ON' : 'OFF'}</span>
+          <span className="map-follow-phone">Follow location: {autoFollow ? 'On' : 'Off'}</span>
         </button>
         <button type="button" className="secondary" onClick={centerOnPhone}>
           <Crosshair size={15} /> Center on Phone
         </button>
-        <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
+        <button type="button" className="secondary map-fullscreen-desktop" onClick={() => void toggleFullscreen()}>
+          {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          {isFullscreen ? 'Exit full screen' : 'Full screen'}
+        </button>
+        <span className="map-help">
           Use +/- or mouse wheel to zoom. Your zoom level stays locked while the pin updates.
         </span>
       </div>
-
-      <div
-        ref={containerRef}
-        style={{
-          borderRadius: 12,
-          overflow: 'hidden',
-          border: '1px solid var(--border)',
-          height: 430,
-          width: '100%',
-          background: '#0b0e14',
-        }}
-      />
+      <div ref={containerRef} className="live-map-canvas">
+        <button
+          type="button"
+          className="map-fullscreen-toggle"
+          onClick={(event) => {
+            event.stopPropagation();
+            void toggleFullscreen();
+          }}
+          aria-label={isFullscreen ? 'Exit full screen map' : 'Show map full screen'}
+          aria-pressed={isFullscreen}
+          title={isFullscreen ? 'Exit full screen' : 'Full screen map'}
+        >
+          {isFullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
+        </button>
+      </div>
     </div>
   );
 }

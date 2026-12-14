@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 
@@ -14,22 +15,73 @@ interface AuthMessage {
 
 interface DeviceSession {
   ws: WebSocket;
-  token: string;
-  clients: Set<WebSocket>;
+  tokenHash: Buffer;
+  client: WebSocket | null; // Strict 1-to-1: max 1 active client per device
 }
 
 interface PendingClient {
   ws: WebSocket;
-  token: string;
-  deviceId: string;
+  tokenHash: Buffer;
 }
 
 const devices = new Map<string, DeviceSession>();
-const pendingClients = new Map<string, Set<PendingClient>>();
+const pendingClients = new Map<string, PendingClient>(); // Strict 1-to-1 waiting slot
 const socketMeta = new WeakMap<
   WebSocket,
-  { role: Role; deviceId: string; token: string }
+  { role: Role; deviceId: string; ip: string; msgCount: number; windowStart: number }
 >();
+
+// Rate limiting & brute-force tracking per IP
+const ipConnHistory = new Map<string, number[]>();
+const ipActiveCount = new Map<string, number>();
+const ipAuthFailures = new Map<string, { count: number; bannedUntil: number }>();
+
+const MAX_CONNS_PER_MIN = 20;
+const MAX_CONCURRENT_PER_IP = 4;
+const MAX_AUTH_FAILURES = 5;
+const BAN_DURATION_MS = 15 * 60 * 1000;
+const MSG_WINDOW_MS = 1_000;
+const MAX_MSGS_PER_SEC_DEVICE = 80;
+const MAX_MSGS_PER_SEC_CLIENT = 45;
+
+function getClientIp(req: http.IncomingMessage): string {
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    return xff.split(',')[0].trim();
+  }
+  return req.socket.remoteAddress ?? 'unknown';
+}
+
+function hashToken(token: string): Buffer {
+  return crypto.createHash('sha256').update(token, 'utf8').digest();
+}
+
+function tokensEqual(a: Buffer, b: Buffer): boolean {
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function isIpBanned(ip: string): boolean {
+  const rec = ipAuthFailures.get(ip);
+  if (!rec) return false;
+  if (Date.now() > rec.bannedUntil) {
+    if (rec.bannedUntil > 0) ipAuthFailures.delete(ip);
+    return false;
+  }
+  return rec.count >= MAX_AUTH_FAILURES;
+}
+
+function recordAuthFailure(ip: string): void {
+  const prev = ipAuthFailures.get(ip) ?? { count: 0, bannedUntil: 0 };
+  const nextCount = prev.count + 1;
+  ipAuthFailures.set(ip, {
+    count: nextCount,
+    bannedUntil: nextCount >= MAX_AUTH_FAILURES ? Date.now() + BAN_DURATION_MS : 0,
+  });
+}
+
+function clearAuthFailures(ip: string): void {
+  ipAuthFailures.delete(ip);
+}
 
 function sendJson(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) {
@@ -37,25 +89,23 @@ function sendJson(ws: WebSocket, payload: unknown): void {
   }
 }
 
-function notifyClientsDeviceStatus(deviceId: string, online: boolean): void {
+function notifyClientDeviceStatus(deviceId: string, online: boolean): void {
   const session = devices.get(deviceId);
-  if (session) {
-    for (const client of session.clients) {
-      sendJson(client, { type: 'device_status', online });
-    }
+  if (session?.client) {
+    sendJson(session.client, { type: 'device_status', online });
   }
   const waiting = pendingClients.get(deviceId);
   if (waiting) {
-    for (const p of waiting) {
-      sendJson(p.ws, { type: 'device_status', online });
-    }
+    sendJson(waiting.ws, { type: 'device_status', online });
   }
 }
 
 const server = http.createServer((req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   if (req.url === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, connectedDevices: devices.size }));
+    res.end(JSON.stringify({ ok: true }));
     return;
   }
   res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -64,7 +114,7 @@ const server = http.createServer((req, res) => {
 
 const wss = new WebSocketServer({
   server,
-  maxPayload: 32 * 1024 * 1024, // 32 MB for file & media transfers
+  maxPayload: 26 * 1024 * 1024, // 26 MB max frame
 });
 
 // Keep Render/proxy WebSocket connections alive with a 20s heartbeat
@@ -76,7 +126,48 @@ setInterval(() => {
   }
 }, 20_000);
 
-wss.on('connection', (ws) => {
+// Periodic cleanup of stale IP rate-limit maps
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, times] of ipConnHistory) {
+    const fresh = times.filter((t) => now - t < 60_000);
+    if (fresh.length === 0) ipConnHistory.delete(ip);
+    else ipConnHistory.set(ip, fresh);
+  }
+  for (const [ip, rec] of ipAuthFailures) {
+    if (rec.bannedUntil > 0 && now > rec.bannedUntil) {
+      ipAuthFailures.delete(ip);
+    }
+  }
+}, 60_000);
+
+wss.on('connection', (ws, req) => {
+  const ip = getClientIp(req);
+
+  if (isIpBanned(ip)) {
+    sendJson(ws, { type: 'error', message: 'Too many failed auth attempts. Try again later.' });
+    ws.close(4029, 'Banned');
+    return;
+  }
+
+  const now = Date.now();
+  const recentConns = (ipConnHistory.get(ip) ?? []).filter((t) => now - t < 60_000);
+  if (recentConns.length >= MAX_CONNS_PER_MIN) {
+    sendJson(ws, { type: 'error', message: 'Connection rate limit exceeded' });
+    ws.close(4029, 'Rate limited');
+    return;
+  }
+  recentConns.push(now);
+  ipConnHistory.set(ip, recentConns);
+
+  const active = ipActiveCount.get(ip) ?? 0;
+  if (active >= MAX_CONCURRENT_PER_IP) {
+    sendJson(ws, { type: 'error', message: 'Too many concurrent connections from this IP' });
+    ws.close(4029, 'Too many concurrent connections');
+    return;
+  }
+  ipActiveCount.set(ip, active + 1);
+
   const authTimeout = setTimeout(() => {
     if (!socketMeta.has(ws)) {
       sendJson(ws, { type: 'error', message: 'Authentication timeout' });
@@ -105,75 +196,113 @@ wss.on('connection', (ws) => {
       const deviceId = typeof auth.deviceId === 'string' ? auth.deviceId.trim() : '';
       const token = typeof auth.token === 'string' ? auth.token.trim() : '';
 
-      if (!deviceId || !token || (auth.role !== 'device' && auth.role !== 'client')) {
+      if (!deviceId || deviceId.length > 64 || !token || (auth.role !== 'device' && auth.role !== 'client')) {
+        recordAuthFailure(ip);
         sendJson(ws, { type: 'error', message: 'Invalid auth fields' });
         ws.close(4003, 'Invalid auth');
         return;
       }
 
       clearTimeout(authTimeout);
+      const tokenHash = hashToken(token);
 
       if (auth.role === 'device') {
         const existing = devices.get(deviceId);
-        if (existing && existing.token !== token) {
+        if (existing && !tokensEqual(existing.tokenHash, tokenHash)) {
+          recordAuthFailure(ip);
           sendJson(ws, { type: 'error', message: 'Token mismatch for deviceId' });
           ws.close(4004, 'Forbidden');
           return;
         }
 
-        const clients = existing?.clients ?? new Set<WebSocket>();
+        let pairedClient: WebSocket | null = existing?.client ?? null;
         if (existing && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
           existing.ws.close(4000, 'Replaced by new device connection');
         }
 
-        // Move any waiting clients whose token matches into the active session
+        // Pair waiting 1-to-1 client if token matches
         const waiting = pendingClients.get(deviceId);
         if (waiting) {
-          for (const p of waiting) {
-            if (p.token === token && p.ws.readyState === WebSocket.OPEN) {
-              clients.add(p.ws);
-            } else if (p.ws.readyState === WebSocket.OPEN) {
-              sendJson(p.ws, { type: 'error', message: 'Token mismatch with device' });
-              p.ws.close(4004, 'Token mismatch');
+          if (tokensEqual(waiting.tokenHash, tokenHash) && waiting.ws.readyState === WebSocket.OPEN) {
+            if (!pairedClient || pairedClient.readyState !== WebSocket.OPEN) {
+              pairedClient = waiting.ws;
+            } else {
+              sendJson(waiting.ws, {
+                type: 'error',
+                message: '1-to-1 lock: Another client is already connected to this device',
+              });
+              waiting.ws.close(4009, '1-to-1 lock');
             }
+          } else if (waiting.ws.readyState === WebSocket.OPEN) {
+            sendJson(waiting.ws, { type: 'error', message: 'Token mismatch with device' });
+            waiting.ws.close(4004, 'Token mismatch');
           }
           pendingClients.delete(deviceId);
         }
 
-        devices.set(deviceId, { ws, token, clients });
-        socketMeta.set(ws, { role: 'device', deviceId, token });
+        clearAuthFailures(ip);
+        devices.set(deviceId, { ws, tokenHash, client: pairedClient });
+        socketMeta.set(ws, { role: 'device', deviceId, ip, msgCount: 0, windowStart: Date.now() });
         sendJson(ws, { type: 'auth_ok', role: 'device', deviceId });
-        notifyClientsDeviceStatus(deviceId, true);
+        notifyClientDeviceStatus(deviceId, true);
         console.log(`[relay] Device connected: ${deviceId}`);
       } else {
-        // Client authentication
+        // Strict 1-to-1 client authentication
         const session = devices.get(deviceId);
         if (session) {
-          if (session.token !== token) {
+          if (!tokensEqual(session.tokenHash, tokenHash)) {
+            recordAuthFailure(ip);
             sendJson(ws, { type: 'error', message: 'Invalid pairing token' });
             ws.close(4004, 'Forbidden');
             return;
           }
-          session.clients.add(ws);
-          socketMeta.set(ws, { role: 'client', deviceId, token });
-          sendJson(ws, { type: 'auth_ok', role: 'client', deviceId, deviceOnline: true });
-          console.log(`[relay] Client connected to online device: ${deviceId}`);
-        } else {
-          let waiting = pendingClients.get(deviceId);
-          if (!waiting) {
-            waiting = new Set();
-            pendingClients.set(deviceId, waiting);
+          if (session.client && session.client !== ws && session.client.readyState === WebSocket.OPEN) {
+            sendJson(ws, {
+              type: 'error',
+              message: '1-to-1 lock: Another PC/browser is already connected to this phone',
+            });
+            ws.close(4009, '1-to-1 lock');
+            return;
           }
-          waiting.add({ ws, token, deviceId });
-          socketMeta.set(ws, { role: 'client', deviceId, token });
+          clearAuthFailures(ip);
+          session.client = ws;
+          socketMeta.set(ws, { role: 'client', deviceId, ip, msgCount: 0, windowStart: Date.now() });
+          sendJson(ws, { type: 'auth_ok', role: 'client', deviceId, deviceOnline: true });
+          console.log(`[relay] 1-to-1 client connected to online device: ${deviceId}`);
+        } else {
+          const waiting = pendingClients.get(deviceId);
+          if (waiting && waiting.ws !== ws && waiting.ws.readyState === WebSocket.OPEN) {
+            sendJson(ws, {
+              type: 'error',
+              message: '1-to-1 lock: Another PC/browser is already waiting for this phone',
+            });
+            ws.close(4009, '1-to-1 lock');
+            return;
+          }
+          clearAuthFailures(ip);
+          pendingClients.set(deviceId, { ws, tokenHash });
+          socketMeta.set(ws, { role: 'client', deviceId, ip, msgCount: 0, windowStart: Date.now() });
           sendJson(ws, { type: 'auth_ok', role: 'client', deviceId, deviceOnline: false });
-          console.log(`[relay] Client waiting for offline device: ${deviceId}`);
+          console.log(`[relay] 1-to-1 client waiting for offline device: ${deviceId}`);
         }
       }
       return;
     }
 
-    // Authenticated message routing
+    // Per-socket message rate limit
+    const tNow = Date.now();
+    if (tNow - meta.windowStart > MSG_WINDOW_MS) {
+      meta.windowStart = tNow;
+      meta.msgCount = 0;
+    }
+    meta.msgCount += 1;
+    const limit = meta.role === 'device' ? MAX_MSGS_PER_SEC_DEVICE : MAX_MSGS_PER_SEC_CLIENT;
+    if (meta.msgCount > limit) {
+      sendJson(ws, { type: 'error', message: 'Message rate limit exceeded' });
+      return;
+    }
+
+    // Authenticated 1-to-1 message routing (relay does not inspect E2EE payloads)
     if (meta.role === 'client') {
       const session = devices.get(meta.deviceId);
       if (!session || session.ws.readyState !== WebSocket.OPEN) {
@@ -186,55 +315,49 @@ wss.on('connection', (ws) => {
       }
       sendJson(session.ws, msg);
     } else {
-      // From device -> broadcast to all authenticated clients for this deviceId
       const session = devices.get(meta.deviceId);
-      if (session) {
-        for (const client of session.clients) {
-          sendJson(client, msg);
-        }
+      if (session?.client && session.client.readyState === WebSocket.OPEN) {
+        sendJson(session.client, msg);
       }
     }
   });
 
   ws.on('close', () => {
     clearTimeout(authTimeout);
+    const curActive = ipActiveCount.get(ip) ?? 1;
+    if (curActive <= 1) ipActiveCount.delete(ip);
+    else ipActiveCount.set(ip, curActive - 1);
+
     const meta = socketMeta.get(ws);
     if (!meta) return;
 
     if (meta.role === 'device') {
       const session = devices.get(meta.deviceId);
       if (session && session.ws === ws) {
-        // Move connected clients back to pending so they auto-resume when device reconnects
-        if (session.clients.size > 0) {
-          let waiting = pendingClients.get(meta.deviceId);
-          if (!waiting) {
-            waiting = new Set();
-            pendingClients.set(meta.deviceId, waiting);
-          }
-          for (const c of session.clients) {
-            if (c.readyState === WebSocket.OPEN) {
-              waiting.add({ ws: c, token: meta.token, deviceId: meta.deviceId });
-            }
+        if (session.client && session.client.readyState === WebSocket.OPEN) {
+          const curClient = session.client;
+          const clientMeta = socketMeta.get(curClient);
+          if (clientMeta) {
+            pendingClients.set(meta.deviceId, { ws: curClient, tokenHash: session.tokenHash });
           }
         }
         devices.delete(meta.deviceId);
-        notifyClientsDeviceStatus(meta.deviceId, false);
+        notifyClientDeviceStatus(meta.deviceId, false);
         console.log(`[relay] Device disconnected: ${meta.deviceId}`);
       }
     } else {
       const session = devices.get(meta.deviceId);
-      session?.clients.delete(ws);
+      if (session && session.client === ws) {
+        session.client = null;
+      }
       const waiting = pendingClients.get(meta.deviceId);
-      if (waiting) {
-        for (const p of waiting) {
-          if (p.ws === ws) waiting.delete(p);
-        }
-        if (waiting.size === 0) pendingClients.delete(meta.deviceId);
+      if (waiting && waiting.ws === ws) {
+        pendingClients.delete(meta.deviceId);
       }
     }
   });
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[relay] Listening on http://0.0.0.0:${PORT}`);
+  console.log(`[relay] Hardened 1-to-1 Relay listening on http://0.0.0.0:${PORT}`);
 });

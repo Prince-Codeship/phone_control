@@ -1,43 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  BatteryCharging,
-  Bell,
-  Calendar,
-  Camera,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  Clipboard,
-  Download,
-  ExternalLink,
-  File as FileIcon,
-  Folder,
-  FolderUp,
-  Image as ImageIcon,
-  MapPin,
-  MessageSquare,
-  Mic,
-  MicOff,
-  Monitor,
-  Phone,
-  PhoneIncoming,
-  PhoneMissed,
-  PhoneOutgoing,
-  RefreshCw,
-  Search,
-  Send,
-  Settings,
-  Smartphone,
-  SwitchCamera,
-  Terminal,
-  Upload,
-  Users,
-  Video,
-  Volume2,
-  X,
-} from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Settings, Smartphone, X } from 'lucide-react';
 import type {
   ActivityLogEntry,
+  BufferedCameraFrame,
   CalendarEvent,
   CallLogEntry,
   ContactEntry,
@@ -51,48 +16,33 @@ import type {
   ServerMessage,
   SmsEntry,
 } from './types';
-import LiveMap from './LiveMap';
-
-type Tab =
-  | 'terminal'
-  | 'screen'
-  | 'camera'
-  | 'gallery'
-  | 'storage'
-  | 'notifications'
-  | 'calls'
-  | 'sms'
-  | 'contacts'
-  | 'location'
-  | 'tools';
-
-type GalleryFilter = 'all' | 'photos' | 'videos';
+import type { GalleryFilter, Tab } from './components/tabs/Tab';
+import ActivityTab from './components/tabs/ActivityTab';
+import CameraTab from './components/tabs/CameraTab';
+import SmoothVideoTab from './components/tabs/SmoothVideoTab';
+import ScreenTab from './components/tabs/ScreenTab';
+import GalleryTab from './components/tabs/GalleryTab';
+import StorageTab from './components/tabs/StorageTab';
+import NotificationsTab from './components/tabs/NotificationsTab';
+import CallsTab from './components/tabs/CallsTab';
+import MessagesTab from './components/tabs/MessagesTab';
+import ContactsTab from './components/tabs/ContactsTab';
+import LocationTab from './components/tabs/LocationTab';
+import ToolsTab from './components/tabs/ToolsTab';
+import Sidebar from './components/Sidebar';
+import {
+  decryptEnvelope,
+  deriveAesKey,
+  deriveRelayAuthToken,
+  encryptEnvelope,
+} from './e2ee';
 
 const STORAGE_ROOT = '/storage/emulated/0';
-const QUICK_FOLDERS = [
-  { label: 'Internal Storage', path: STORAGE_ROOT },
-  { label: 'DCIM (Camera)', path: `${STORAGE_ROOT}/DCIM` },
-  { label: 'Downloads', path: `${STORAGE_ROOT}/Download` },
-  { label: 'Pictures', path: `${STORAGE_ROOT}/Pictures` },
-  { label: 'Documents', path: `${STORAGE_ROOT}/Documents` },
-];
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB'];
-  let val = bytes / 1024;
-  let i = 0;
-  while (val >= 1024 && i < units.length - 1) {
-    val /= 1024;
-    i++;
-  }
-  return `${val.toFixed(1)} ${units[i]}`;
-}
-
-function formatDuration(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+interface BufferedMicChunk {
+  id: number;
+  dataBase64: string;
+  receivedAt: number;
+  sampleRate: number;
 }
 
 function triggerBase64Download(base64: string, filename: string, mimeType: string): void {
@@ -143,6 +93,13 @@ function writeCache(deviceId: string, patch: Partial<SessionCache>): void {
   }
 }
 
+function createRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 export default function App() {
   const [relayUrl, setRelayUrl] = useState(
     () => localStorage.getItem('mrc_relay') || 'wss://phone-control-fn58.onrender.com'
@@ -158,12 +115,14 @@ export default function App() {
   const initialCache = useMemo(() => readCache(initialId), [initialId]);
 
   const [relayConnected, setRelayConnected] = useState(false);
+  const [relayConnecting, setRelayConnecting] = useState(false);
   const [deviceOnline, setDeviceOnline] = useState(false);
   const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(initialCache.deviceInfo ?? null);
   const [showSettings, setShowSettings] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('terminal');
+  const activeTabRef = useRef<Tab>(activeTab);
 
   // Screen mirroring state
   const [screenFrame, setScreenFrame] = useState<string | null>(null);
@@ -180,9 +139,34 @@ export default function App() {
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'back' | 'front'>('back');
   const [cameraFrame, setCameraFrame] = useState<string | null>(null);
+  const cameraFrameBufferRef = useRef<BufferedCameraFrame[]>([]);
+  const cameraFrameSequenceRef = useRef(0);
   const [micActive, setMicActive] = useState(false);
+  const [smoothVideoDelaySeconds, setSmoothVideoDelaySeconds] = useState(10);
+  const [smoothCameraBufferReady, setSmoothCameraBufferReady] = useState(false);
+  const [smoothAudioSyncReady, setSmoothAudioSyncReady] = useState(false);
+  const cameraActiveRef = useRef(false);
+  const smoothCameraBufferReadyRef = useRef(false);
+  const smoothVideoDelayRef = useRef(smoothVideoDelaySeconds);
+  const micChunkBufferRef = useRef<BufferedMicChunk[]>([]);
+  const micChunkSequenceRef = useRef(0);
+  const micPlaybackCursorRef = useRef(0);
+  const lastAudioDrainAtRef = useRef(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nextPlayTimeRef = useRef<number>(0);
+  const delayedAudioSourcesRef = useRef(new Set<{ source: AudioBufferSourceNode; gain: GainNode }>());
+
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    smoothVideoDelayRef.current = smoothVideoDelaySeconds;
+    const frames = cameraFrameBufferRef.current;
+    const spanSeconds = frames.length > 1
+      ? (frames[frames.length - 1].receivedAt - frames[0].receivedAt) / 1000
+      : 0;
+    const ready = cameraActiveRef.current && spanSeconds >= smoothVideoDelaySeconds;
+    smoothCameraBufferReadyRef.current = ready;
+    setSmoothCameraBufferReady(ready);
+  }, [activeTab, smoothVideoDelaySeconds]);
 
   // Activity Terminal state
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(
@@ -253,11 +237,22 @@ export default function App() {
   );
 
   const wsRef = useRef<WebSocket | null>(null);
+  const e2eeKeyRef = useRef<CryptoKey | null>(null);
   const wantConnectedRef = useRef(false);
   const reconnectTimerRef = useRef<number | null>(null);
   const thumbQueueRef = useRef<string[]>([]);
   const thumbInFlightRef = useRef(0);
   const lastAutoFetchRef = useRef(0);
+
+  const sendEncrypted = useCallback((ws: WebSocket | null, payload: Record<string, unknown>) => {
+    const key = e2eeKeyRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !key) return;
+    void encryptEnvelope(JSON.stringify(payload), key).then((envelope) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(envelope);
+      }
+    });
+  }, []);
 
   const pumpThumbQueue = useCallback((ws: WebSocket | null) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -265,15 +260,13 @@ export default function App() {
       const id = thumbQueueRef.current.shift();
       if (!id) break;
       thumbInFlightRef.current += 1;
-      ws.send(
-        JSON.stringify({
-          type: 'get_media_thumb',
-          id,
-          requestId: crypto.randomUUID(),
-        })
-      );
+      sendEncrypted(ws, {
+        type: 'get_media_thumb',
+        id,
+        requestId: createRequestId(),
+      });
     }
-  }, []);
+  }, [sendEncrypted]);
 
   const sendCmd = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -282,8 +275,9 @@ export default function App() {
       return;
     }
     setErrorMsg(null);
-    ws.send(JSON.stringify({ ...payload, requestId: crypto.randomUUID() }));
-  }, []);
+    if (payload.type === 'start_camera') cameraFrameBufferRef.current = [];
+    sendEncrypted(ws, { ...payload, requestId: createRequestId() });
+  }, [sendEncrypted]);
 
   const refreshFiles = useCallback(
     (path: string) => {
@@ -335,7 +329,7 @@ export default function App() {
     sendCmd({ type: 'get_activity_logs' });
   }, [sendCmd]);
 
-  const playPcmChunk = useCallback((base64: string, sampleRate: number) => {
+  const playPcmChunk = useCallback((base64: string, sampleRate: number, trackedForSync = false) => {
     try {
       if (!audioCtxRef.current) {
         audioCtxRef.current = new AudioContext({ sampleRate });
@@ -362,18 +356,92 @@ export default function App() {
       audioBuf.copyToChannel(floatBuf, 0);
       const src = ctx.createBufferSource();
       src.buffer = audioBuf;
-      src.connect(ctx.destination);
+      const gain = ctx.createGain();
+      src.connect(gain);
+      gain.connect(ctx.destination);
 
       const now = ctx.currentTime;
-      if (nextPlayTimeRef.current < now) {
-        nextPlayTimeRef.current = now + 0.04;
+      const earliestStart = now + 0.04;
+      if (nextPlayTimeRef.current < earliestStart) {
+        nextPlayTimeRef.current = earliestStart;
       }
+      const trackedSource = { source: src, gain };
+      if (trackedForSync) delayedAudioSourcesRef.current.add(trackedSource);
+      src.onended = () => delayedAudioSourcesRef.current.delete(trackedSource);
       src.start(nextPlayTimeRef.current);
       nextPlayTimeRef.current += audioBuf.duration;
     } catch {
       // Ignore audio decode glitches
     }
   }, []);
+
+  const cancelDelayedAudio = useCallback(() => {
+    const ctx = audioCtxRef.current;
+    const now = ctx?.currentTime ?? 0;
+    delayedAudioSourcesRef.current.forEach(({ source, gain }) => {
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(gain.gain.value, now);
+        gain.gain.linearRampToValueAtTime(0, now + 0.02);
+        source.stop(now + 0.025);
+      } catch {
+        // A source may have ended between the state change and cleanup.
+      }
+    });
+    delayedAudioSourcesRef.current.clear();
+    if (ctx) nextPlayTimeRef.current = ctx.currentTime + 0.04;
+  }, []);
+
+  useEffect(() => {
+    const shouldDelayAudio = activeTab === 'smooth-video' && cameraActive && micActive && smoothCameraBufferReady;
+    if (!shouldDelayAudio) {
+      setSmoothAudioSyncReady(false);
+      micPlaybackCursorRef.current = micChunkSequenceRef.current;
+      cancelDelayedAudio();
+      return;
+    }
+
+    cancelDelayedAudio();
+    setSmoothAudioSyncReady(false);
+    const chunks = micChunkBufferRef.current;
+    const targetTime = performance.now() - smoothVideoDelaySeconds * 1000;
+    let startIndex = -1;
+    for (let index = chunks.length - 1; index >= 0; index -= 1) {
+      if (chunks[index].receivedAt <= targetTime) {
+        startIndex = index;
+        break;
+      }
+    }
+    micPlaybackCursorRef.current = startIndex >= 0
+      ? chunks[startIndex].id - 1
+      : chunks.length > 0
+        ? chunks[0].id - 1
+        : micChunkSequenceRef.current;
+    lastAudioDrainAtRef.current = performance.now();
+    const playbackTimer = window.setInterval(() => {
+      const now = performance.now();
+      const dueTime = now - smoothVideoDelayRef.current * 1000;
+      const pending = micChunkBufferRef.current;
+      if (now - lastAudioDrainAtRef.current > 500) {
+        for (let index = pending.length - 1; index >= 0; index -= 1) {
+          if (pending[index].receivedAt <= dueTime) {
+            micPlaybackCursorRef.current = pending[index].id - 1;
+            break;
+          }
+        }
+      }
+      lastAudioDrainAtRef.current = now;
+      for (const chunk of pending) {
+        if (chunk.id <= micPlaybackCursorRef.current) continue;
+        if (chunk.receivedAt > dueTime) break;
+        micPlaybackCursorRef.current = chunk.id;
+        playPcmChunk(chunk.dataBase64, chunk.sampleRate, true);
+        setSmoothAudioSyncReady(true);
+      }
+    }, 10);
+
+    return () => window.clearInterval(playbackTimer);
+  }, [activeTab, cameraActive, micActive, smoothCameraBufferReady, smoothVideoDelaySeconds, cancelDelayedAudio, playPcmChunk]);
 
   const disconnect = useCallback(() => {
     wantConnectedRef.current = false;
@@ -390,7 +458,7 @@ export default function App() {
   }, []);
 
   const connect = useCallback(
-    (e?: React.FormEvent) => {
+    async (e?: React.FormEvent) => {
       e?.preventDefault();
       if (reconnectTimerRef.current !== null) {
         clearTimeout(reconnectTimerRef.current);
@@ -400,12 +468,58 @@ export default function App() {
       wantConnectedRef.current = true;
       setErrorMsg(null);
 
-      const trimmedId = deviceId.trim();
-      localStorage.setItem('mrc_relay', relayUrl);
-      localStorage.setItem('mrc_deviceId', trimmedId);
-      localStorage.setItem('mrc_token', token);
+      const trimmedRelayUrl = relayUrl.trim();
+      let parsedRelayUrl: URL;
+      try {
+        parsedRelayUrl = new URL(trimmedRelayUrl);
+      } catch {
+        setRelayConnecting(false);
+        setShowSettings(true);
+        setErrorMsg('Enter a valid relay URL beginning with ws:// or wss://.');
+        return;
+      }
+      if (parsedRelayUrl.protocol !== 'ws:' && parsedRelayUrl.protocol !== 'wss:') {
+        setRelayConnecting(false);
+        setShowSettings(true);
+        setErrorMsg('Relay URL must use ws:// or wss://.');
+        return;
+      }
 
-      const ws = new WebSocket(relayUrl.trim());
+      const trimmedId = deviceId.trim();
+      const trimmedToken = token.trim();
+      try {
+        localStorage.setItem('mrc_relay', trimmedRelayUrl);
+        localStorage.setItem('mrc_deviceId', trimmedId);
+        localStorage.setItem('mrc_token', trimmedToken);
+      } catch {
+        // A storage restriction should not prevent a live connection attempt.
+      }
+
+      setRelayConnecting(true);
+      let relayAuthToken = '';
+      try {
+        const [authTok, aesKey] = await Promise.all([
+          deriveRelayAuthToken(trimmedToken),
+          deriveAesKey(trimmedToken, trimmedId),
+        ]);
+        relayAuthToken = authTok;
+        e2eeKeyRef.current = aesKey;
+      } catch {
+        setRelayConnecting(false);
+        setShowSettings(true);
+        setErrorMsg('Web Crypto E2EE initialization failed in this browser context.');
+        return;
+      }
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(trimmedRelayUrl);
+      } catch {
+        setRelayConnecting(false);
+        setShowSettings(true);
+        setErrorMsg('Could not start the relay connection. Check the relay URL and try again.');
+        return;
+      }
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -413,34 +527,55 @@ export default function App() {
           JSON.stringify({
             type: 'auth',
             role: 'client',
-            deviceId: deviceId.trim(),
-            token: token.trim(),
+            deviceId: trimmedId,
+            token: relayAuthToken,
           })
         );
       };
 
-      ws.onmessage = (event) => {
-        let msg: ServerMessage;
+      ws.onmessage = async (event) => {
+        let parsed: Record<string, unknown>;
         try {
-          msg = JSON.parse(event.data as string) as ServerMessage;
+          parsed = JSON.parse(event.data as string) as Record<string, unknown>;
         } catch {
           return;
         }
 
+        let msg: ServerMessage;
+        if (parsed.type === 'e2ee') {
+          const key = e2eeKeyRef.current;
+          if (!key) return;
+          const plain = await decryptEnvelope(
+            String(parsed.iv ?? ''),
+            String(parsed.ct ?? ''),
+            key
+          );
+          if (!plain) {
+            setErrorMsg('E2EE decryption failed — check that Phone & PC use the same secret token.');
+            return;
+          }
+          try {
+            msg = JSON.parse(plain) as ServerMessage;
+          } catch {
+            return;
+          }
+        } else {
+          msg = parsed as unknown as ServerMessage;
+        }
+
         switch (msg.type) {
           case 'auth_ok':
+            setRelayConnecting(false);
             setRelayConnected(true);
             setDeviceOnline(Boolean(msg.deviceOnline));
             if (msg.deviceOnline) {
-              setShowSettings(false);
-              ws.send(JSON.stringify({ type: 'get_device_info', requestId: crypto.randomUUID() }));
+              sendEncrypted(ws, { type: 'get_device_info', requestId: createRequestId() });
             }
             break;
           case 'device_status':
             setDeviceOnline(msg.online);
             if (msg.online) {
-              setShowSettings(false);
-              ws.send(JSON.stringify({ type: 'get_device_info', requestId: crypto.randomUUID() }));
+              sendEncrypted(ws, { type: 'get_device_info', requestId: createRequestId() });
             } else {
               setDeviceInfo(null);
               setScreenFrame(null);
@@ -449,9 +584,11 @@ export default function App() {
           case 'device_info':
             setDeviceInfo(msg);
             setIsRinging(msg.isRinging);
+            setShowSettings(false);
             writeCache(deviceId.trim(), { deviceInfo: msg });
             break;
           case 'error':
+            setRelayConnecting(false);
             setErrorMsg(msg.message);
             setLoadingFiles(false);
             setLoadingGallery(false);
@@ -550,7 +687,7 @@ export default function App() {
             break;
           case 'sms_sent_ack':
             if (msg.ok) {
-              setInfoMsg(`SMS sent to ${msg.address}`);
+              setInfoMsg(`Text sent to ${msg.address}`);
               setSmsBody('');
               setSmsList((prev) => [
                 {
@@ -597,19 +734,62 @@ export default function App() {
             setScreenStreaming(msg.active);
             break;
           case 'camera_frame':
+            {
+              const receivedAt = performance.now();
+              cameraActiveRef.current = true;
+              const frames = cameraFrameBufferRef.current;
+              frames.push({
+                id: ++cameraFrameSequenceRef.current,
+                dataBase64: msg.dataBase64,
+                receivedAt,
+                facing: msg.facing,
+              });
+              while (frames.length && receivedAt - frames[0].receivedAt > 25_000) frames.shift();
+              if (frames.length > 180) frames.splice(0, frames.length - 180);
+              const spanSeconds = frames.length > 1
+                ? (frames[frames.length - 1].receivedAt - frames[0].receivedAt) / 1000
+                : 0;
+              const bufferReady = spanSeconds >= smoothVideoDelayRef.current;
+              smoothCameraBufferReadyRef.current = bufferReady;
+              setSmoothCameraBufferReady(bufferReady);
+            }
             setCameraFrame(msg.dataBase64);
             setCameraActive(true);
             break;
           case 'mic_chunk':
+            {
+              const receivedAt = performance.now();
+              const chunks = micChunkBufferRef.current;
+              chunks.push({
+                id: ++micChunkSequenceRef.current,
+                dataBase64: msg.dataBase64,
+                receivedAt,
+                sampleRate: msg.sampleRate,
+              });
+              while (chunks.length && receivedAt - chunks[0].receivedAt > 25_000) chunks.shift();
+              if (chunks.length > 1800) chunks.splice(0, chunks.length - 1800);
+              if (activeTabRef.current !== 'smooth-video' || !cameraActiveRef.current) {
+                playPcmChunk(msg.dataBase64, msg.sampleRate);
+              }
+            }
             setMicActive(true);
-            playPcmChunk(msg.dataBase64, msg.sampleRate);
             break;
           case 'camera_state':
+            cameraActiveRef.current = msg.active;
             setCameraActive(msg.active);
-            if (!msg.active) setCameraFrame(null);
+            if (!msg.active) {
+              smoothCameraBufferReadyRef.current = false;
+              setSmoothCameraBufferReady(false);
+              setCameraFrame(null);
+              cameraFrameBufferRef.current = [];
+            }
             break;
           case 'mic_state':
             setMicActive(msg.active);
+            if (!msg.active) {
+              micChunkBufferRef.current = [];
+              micPlaybackCursorRef.current = micChunkSequenceRef.current;
+            }
             break;
           case 'activity_logs_history':
             setActivityLogs(msg.items);
@@ -630,9 +810,12 @@ export default function App() {
       };
 
       ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        setRelayConnecting(false);
         setRelayConnected(false);
         setDeviceOnline(false);
         if (wantConnectedRef.current && reconnectTimerRef.current === null) {
+          setErrorMsg('Relay connection closed. Retrying…');
           reconnectTimerRef.current = window.setTimeout(() => {
             reconnectTimerRef.current = null;
             connect();
@@ -641,10 +824,13 @@ export default function App() {
       };
 
       ws.onerror = () => {
-        setErrorMsg('WebSocket connection error. Retrying...');
+        if (wsRef.current !== ws) return;
+        setRelayConnecting(false);
+        setShowSettings(true);
+        setErrorMsg('Could not reach the relay. Check the URL, network, and relay availability.');
       };
     },
-    [currentPath, deviceId, playPcmChunk, pumpThumbQueue, refreshFiles, relayUrl, token]
+    [currentPath, deviceId, playPcmChunk, pumpThumbQueue, refreshFiles, relayUrl, sendEncrypted, token]
   );
 
   // Staggered auto-fetch once phone comes online (30s cooldown prevents reconnect storms)
@@ -845,142 +1031,199 @@ export default function App() {
   const canCameraMic = deviceInfo ? deviceInfo.shareLevel !== 'basic' : false;
   const canScreen = deviceInfo?.shareLevel === 'high' || deviceInfo?.shareLevel === 'very_high';
   const canTouch = deviceInfo?.shareLevel === 'very_high';
+  const immersiveTab = activeTab === 'camera' || activeTab === 'smooth-video' || activeTab === 'location';
+
+  const renderActiveTab = () => {
+    switch (activeTab) {
+      case 'terminal':
+        return (
+          <ActivityTab
+            filteredActivity={filteredActivity}
+            activityFilter={activityFilter}
+            setActivityFilter={setActivityFilter}
+            clearActivity={() => setActivityLogs([])}
+            refreshActivityLogs={refreshActivityLogs}
+          />
+        );
+      case 'camera':
+        return (
+          <CameraTab
+            deviceInfo={deviceInfo}
+            cameraActive={cameraActive}
+            micActive={micActive}
+            cameraFacing={cameraFacing}
+            setCameraFacing={setCameraFacing}
+            sendCmd={sendCmd}
+            canCameraMic={canCameraMic}
+            cameraFrame={cameraFrame}
+          />
+        );
+      case 'smooth-video':
+        return (
+          <SmoothVideoTab
+            cameraActive={cameraActive}
+            micActive={micActive}
+            cameraBufferReady={smoothCameraBufferReady}
+            audioSyncReady={smoothAudioSyncReady}
+            cameraFacing={cameraFacing}
+            setCameraFacing={setCameraFacing}
+            delaySeconds={smoothVideoDelaySeconds}
+            setDelaySeconds={setSmoothVideoDelaySeconds}
+            sendCmd={sendCmd}
+            canCameraMic={canCameraMic}
+            framesRef={cameraFrameBufferRef}
+          />
+        );
+      case 'screen':
+        return (
+          <ScreenTab
+            deviceInfo={deviceInfo}
+            screenFrame={screenFrame}
+            screenFps={screenFps}
+            sendCmd={sendCmd}
+            canScreen={Boolean(canScreen)}
+            screenStreaming={screenStreaming}
+            canTouch={Boolean(canTouch)}
+            interactMode={interactMode}
+            setInteractMode={setInteractMode}
+            tapRipple={tapRipple}
+            handleScreenMouseDown={handleScreenMouseDown}
+            handleScreenMouseUp={handleScreenMouseUp}
+          />
+        );
+      case 'gallery':
+        return (
+          <GalleryTab
+            filteredMedia={filteredMedia}
+            mediaItems={mediaItems}
+            galleryLimit={galleryLimit}
+            setGalleryLimit={setGalleryLimit}
+            refreshGallery={refreshGallery}
+            loadingGallery={loadingGallery}
+            galleryFilter={galleryFilter}
+            setGalleryFilter={setGalleryFilter}
+            gallerySearch={gallerySearch}
+            setGallerySearch={setGallerySearch}
+            sendCmd={sendCmd}
+          />
+        );
+      case 'storage':
+        return (
+          <StorageTab
+            currentPath={currentPath}
+            breadcrumbs={breadcrumbs}
+            files={files}
+            filteredFiles={filteredFiles}
+            fileSearch={fileSearch}
+            setFileSearch={setFileSearch}
+            loadingFiles={loadingFiles}
+            fileInputRef={fileInputRef}
+            handleUploadChange={handleUploadChange}
+            handleGoUp={handleGoUp}
+            refreshFiles={refreshFiles}
+            sendCmd={sendCmd}
+          />
+        );
+      case 'notifications':
+        return (
+          <NotificationsTab
+            filteredNotifications={filteredNotifications}
+            notifications={notifications}
+            setNotifications={setNotifications}
+            refreshNotifications={refreshNotifications}
+            notifSearch={notifSearch}
+            setNotifSearch={setNotifSearch}
+          />
+        );
+      case 'calls':
+        return (
+          <CallsTab
+            filteredCalls={filteredCalls}
+            callLogs={callLogs}
+            callSearch={callSearch}
+            setCallSearch={setCallSearch}
+            loadingCalls={loadingCalls}
+            refreshCallLogs={refreshCallLogs}
+          />
+        );
+      case 'sms':
+        return (
+          <MessagesTab
+            filteredSms={filteredSms}
+            smsList={smsList}
+            smsSearch={smsSearch}
+            setSmsSearch={setSmsSearch}
+            loadingSms={loadingSms}
+            refreshSms={refreshSms}
+            smsTo={smsTo}
+            setSmsTo={setSmsTo}
+            smsBody={smsBody}
+            setSmsBody={setSmsBody}
+            sendCmd={sendCmd}
+          />
+        );
+      case 'contacts':
+        return (
+          <ContactsTab
+            filteredContacts={filteredContacts}
+            contacts={contacts}
+            contactSearch={contactSearch}
+            setContactSearch={setContactSearch}
+            loadingContacts={loadingContacts}
+            refreshContacts={refreshContacts}
+            onMessageContact={(number) => {
+              setSmsTo(number);
+              setActiveTab('sms');
+            }}
+          />
+        );
+      case 'location':
+        return (
+          <LocationTab
+            liveLocation={liveLocation}
+            setLiveLocation={setLiveLocation}
+            refreshLocation={refreshLocation}
+            loadingLocation={loadingLocation}
+            location={location}
+          />
+        );
+      case 'tools':
+        return (
+          <ToolsTab
+            refreshTools={refreshTools}
+            deviceInfo={deviceInfo}
+            isRinging={isRinging}
+            sendCmd={sendCmd}
+            moduleHealth={moduleHealth}
+            clipText={clipText}
+            setClipText={setClipText}
+            openUrlInput={openUrlInput}
+            setOpenUrlInput={setOpenUrlInput}
+            calendarEvents={calendarEvents}
+            installedApps={installedApps}
+          />
+        );
+    }
+  };
 
   return (
-    <div className="layout">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Smartphone size={19} />
-          </div>
-          <span>Phone Companion</span>
-        </div>
+    <div className={`layout ${immersiveTab ? 'layout--immersive' : ''}`}>
+      <a className="skip-link" href="#main-content">
+        Skip to content
+      </a>
+      <Sidebar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        deviceInfo={deviceInfo}
+        activityLogs={activityLogs}
+        mediaItems={mediaItems}
+        files={files}
+        notifications={notifications}
+        callLogs={callLogs}
+        messages={smsList}
+      />
 
-        <nav className="nav-list">
-          <div className="nav-section">Monitoring</div>
-          <button
-            className={`nav-item ${activeTab === 'terminal' ? 'active' : ''}`}
-            onClick={() => setActiveTab('terminal')}
-          >
-            <span className="nav-item-left">
-              <Terminal size={17} /> Activity Terminal
-            </span>
-            {activityLogs.length > 0 && <span className="nav-count">{activityLogs.length}</span>}
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'location' ? 'active' : ''}`}
-            onClick={() => setActiveTab('location')}
-          >
-            <span className="nav-item-left">
-              <MapPin size={17} /> Live Map
-            </span>
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'tools' ? 'active' : ''}`}
-            onClick={() => setActiveTab('tools')}
-          >
-            <span className="nav-item-left">
-              <BatteryCharging size={17} /> Device &amp; Tools
-            </span>
-          </button>
-
-          <div className="nav-section">Remote Control</div>
-          <button
-            className={`nav-item ${activeTab === 'screen' ? 'active' : ''}`}
-            onClick={() => setActiveTab('screen')}
-          >
-            <span className="nav-item-left">
-              <Monitor size={17} /> Screen &amp; Touch
-            </span>
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'camera' ? 'active' : ''}`}
-            onClick={() => setActiveTab('camera')}
-          >
-            <span className="nav-item-left">
-              <Camera size={17} /> Camera &amp; Mic
-            </span>
-          </button>
-
-          <div className="nav-section">Data &amp; Messages</div>
-          <button
-            className={`nav-item ${activeTab === 'gallery' ? 'active' : ''}`}
-            onClick={() => setActiveTab('gallery')}
-          >
-            <span className="nav-item-left">
-              <ImageIcon size={17} /> Gallery
-            </span>
-            {mediaItems.length > 0 && <span className="nav-count">{mediaItems.length}</span>}
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'storage' ? 'active' : ''}`}
-            onClick={() => setActiveTab('storage')}
-          >
-            <span className="nav-item-left">
-              <Folder size={17} /> Storage
-            </span>
-            {files.length > 0 && <span className="nav-count">{files.length}</span>}
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'notifications' ? 'active' : ''}`}
-            onClick={() => setActiveTab('notifications')}
-          >
-            <span className="nav-item-left">
-              <Bell size={17} /> Notifications
-            </span>
-            {notifications.length > 0 && (
-              <span className="nav-count">{notifications.length}</span>
-            )}
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'calls' ? 'active' : ''}`}
-            onClick={() => setActiveTab('calls')}
-          >
-            <span className="nav-item-left">
-              <Phone size={17} /> Call Logs
-            </span>
-            {callLogs.length > 0 && <span className="nav-count">{callLogs.length}</span>}
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'sms' ? 'active' : ''}`}
-            onClick={() => setActiveTab('sms')}
-          >
-            <span className="nav-item-left">
-              <MessageSquare size={17} /> SMS
-            </span>
-            {smsList.length > 0 && <span className="nav-count">{smsList.length}</span>}
-          </button>
-
-          <button
-            className={`nav-item ${activeTab === 'contacts' ? 'active' : ''}`}
-            onClick={() => setActiveTab('contacts')}
-          >
-            <span className="nav-item-left">
-              <Users size={17} /> Contacts
-            </span>
-          </button>
-        </nav>
-
-        {deviceInfo && (
-          <div className="sidebar-footer">
-            <strong style={{ color: 'var(--text)' }}>{deviceInfo.model}</strong>
-            <span>
-              Battery: {deviceInfo.batteryPct}% {deviceInfo.isCharging ? '(Charging)' : ''}
-            </span>
-            <span>Network: {deviceInfo.networkType}</span>
-            <span>Mode: {deviceInfo.shareLevel.toUpperCase()}</span>
-          </div>
-        )}
-      </aside>
-
-      <div className="main-area">
+      <div className={`main-area ${immersiveTab ? 'main-area--immersive' : ''}`}>
         <header className="topbar">
           <div className="topbar-row">
             <div className="status-group">
@@ -1010,11 +1253,13 @@ export default function App() {
               )}
             </div>
 
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div className="topbar-actions">
               <button
                 type="button"
                 className="secondary"
                 onClick={() => setShowSettings((s) => !s)}
+                aria-expanded={showSettings}
+                aria-controls={showSettings ? 'connection-settings' : undefined}
               >
                 <Settings size={15} />
                 Connection
@@ -1033,66 +1278,74 @@ export default function App() {
           </div>
 
           {showSettings && (
-            <form className="connect-panel" onSubmit={connect}>
+            <form className="connect-panel" id="connection-settings" onSubmit={connect}>
               <div className="field">
-                <label>Relay WebSocket URL</label>
+                <label htmlFor="relay-url">Relay server URL</label>
                 <input
+                  id="relay-url"
                   type="text"
                   placeholder="wss://phone-control-fn58.onrender.com"
                   value={relayUrl}
                   onChange={(e) => setRelayUrl(e.target.value)}
+                  autoComplete="url"
                 />
               </div>
               <div className="field">
-                <label>Device ID</label>
+                <label htmlFor="device-id">Device ID</label>
                 <input
+                  id="device-id"
                   type="text"
                   placeholder="my-phone"
                   value={deviceId}
                   onChange={(e) => setDeviceId(e.target.value)}
+                  autoComplete="off"
                 />
               </div>
               <div className="field">
-                <label>Pairing Token</label>
+                <label htmlFor="pairing-token">Pairing token</label>
                 <input
+                  id="pairing-token"
                   type="password"
                   placeholder="Secret token"
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
+                  autoComplete="current-password"
                 />
               </div>
               <div className="field" style={{ justifyContent: 'flex-end' }}>
-                <button type="submit">Save &amp; Connect</button>
+              <button type="submit" disabled={relayConnecting}>
+                {relayConnecting ? 'Connecting…' : 'Save and connect'}
+              </button>
               </div>
             </form>
           )}
         </header>
 
-        <main className="content">
+        <main className={`content ${immersiveTab ? 'content--immersive' : ''}`} id="main-content">
           {errorMsg && (
-            <div className="error-banner">
+            <div className="error-banner" role="alert">
               <span>{errorMsg}</span>
-              <button className="secondary" onClick={() => setErrorMsg(null)}>
+              <button className="secondary" aria-label="Dismiss error" onClick={() => setErrorMsg(null)}>
                 <X size={14} />
               </button>
             </div>
           )}
 
           {infoMsg && (
-            <div className="pill ok" style={{ justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10 }}>
+            <div className="message-banner success-banner" role="status">
               <span>{infoMsg}</span>
-              <button className="secondary" onClick={() => setInfoMsg(null)}>
+              <button className="secondary" aria-label="Dismiss message" onClick={() => setInfoMsg(null)}>
                 <X size={14} />
               </button>
             </div>
           )}
 
           {!deviceOnline && (
-            <div className="pill warn" style={{ justifyContent: 'space-between', padding: '10px 14px', borderRadius: 10 }}>
+            <div className="message-banner connection-banner" role="status">
               <span>
                 {relayConnected
-                  ? 'Phone is offline — showing cached session data. Waiting for phone to reconnect...'
-                  : 'Not connected to relay — showing cached session data. Click Connect above.'}
+                  ? 'Phone is offline. Cached information is shown while the phone reconnects.'
+                  : 'Not connected to the relay. Cached information is shown; connect to your relay to go live.'}
               </span>
             </div>
           )}
@@ -1107,946 +1360,33 @@ export default function App() {
               <Smartphone size={36} />
               <strong style={{ color: 'var(--text)', fontSize: '1.05rem' }}>
                 {relayConnected
-                  ? 'Waiting for your Android phone...'
-                  : 'Connect to your Relay Server'}
+                  ? 'Waiting for your phone'
+                  : 'Connect to your relay'}
               </strong>
               <span>
                 {relayConnected
-                  ? 'Open Companion on your phone, tap Start Service, and pick Basic, Mid, High, or Very High.'
-                  : 'Verify your Relay URL, Device ID, and Token above, then click Connect.'}
+                  ? 'Open the companion app on your phone and start its service. Choose a sharing mode to continue.'
+                  : 'Check your relay URL, device ID, and pairing token, then select Connect.'}
               </span>
             </div>
-          ) : activeTab === 'terminal' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Live Activity Terminal ({filteredActivity.length})</h2>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="secondary" onClick={() => setActivityLogs([])}>
-                    Clear
-                  </button>
-                  <button className="secondary" onClick={refreshActivityLogs}>
-                    <RefreshCw size={15} /> Sync Logs
-                  </button>
-                </div>
-              </div>
-
-              <div className="chip-group">
-                {['all', 'screen', 'app', 'motion', 'call', 'power', 'camera', 'mic', 'system'].map((cat) => (
-                  <button
-                    key={cat}
-                    className={`chip ${activityFilter === cat ? 'active' : ''}`}
-                    onClick={() => setActivityFilter(cat)}
-                  >
-                    {cat.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-
-              <div className="terminal-box">
-                {filteredActivity.length === 0 ? (
-                  <span style={{ color: '#6b7690' }}>
-                    Waiting for device events (screen on/off, unlock, app opens, calls, motion, charger, shutdown)...
-                  </span>
-                ) : (
-                  filteredActivity.map((ev) => (
-                    <div key={ev.id} className="terminal-line">
-                      <span className="terminal-time">
-                        {new Date(ev.timestamp).toLocaleTimeString()}
-                      </span>
-                      <span
-                        className="terminal-tag"
-                        style={{
-                          color:
-                            ev.category === 'motion'
-                              ? '#2ecc71'
-                              : ev.category === 'screen'
-                              ? '#f39c12'
-                              : ev.category === 'call'
-                              ? '#ff7b72'
-                              : '#4f8cff',
-                        }}
-                      >
-                        [{ev.category}]
-                      </span>
-                      <span>{ev.message}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-            </>
-          ) : activeTab === 'camera' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">
-                  Live Camera &amp; Microphone ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
-                </h2>
-                <div className="status-group">
-                  <span className={`pill ${cameraActive ? 'ok' : ''}`}>
-                    <span className="dot" />
-                    Camera: {cameraActive ? 'LIVE' : 'OFF'}
-                  </span>
-                  <span className={`pill ${micActive ? 'ok' : ''}`}>
-                    <span className="dot" />
-                    Mic: {micActive ? 'LIVE' : 'OFF'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="toolbar-row">
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {cameraActive ? (
-                    <button onClick={() => sendCmd({ type: 'stop_camera' })}>
-                      <Camera size={15} /> Stop Camera
-                    </button>
-                  ) : (
-                    <button onClick={() => sendCmd({ type: 'start_camera', facing: cameraFacing })}>
-                      <Camera size={15} /> Start Camera
-                    </button>
-                  )}
-                  <button
-                    className="secondary"
-                    onClick={() => {
-                      const next = cameraFacing === 'back' ? 'front' : 'back';
-                      setCameraFacing(next);
-                      if (cameraActive) sendCmd({ type: 'start_camera', facing: next });
-                    }}
-                  >
-                    <SwitchCamera size={15} /> Lens: {cameraFacing === 'back' ? 'Back' : 'Front'}
-                  </button>
-                  {micActive ? (
-                    <button onClick={() => sendCmd({ type: 'stop_mic' })}>
-                      <MicOff size={15} /> Stop Mic
-                    </button>
-                  ) : (
-                    <button className="secondary" onClick={() => sendCmd({ type: 'start_mic' })}>
-                      <Mic size={15} /> Start Mic
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {!canCameraMic ? (
-                <div className="empty-card">
-                  <Camera size={36} />
-                  <strong style={{ color: 'var(--text)' }}>Mid, High, or Very High Mode Required</strong>
-                  <span>
-                    On your phone, tap Start Service and choose <strong>Mid</strong> (or higher) to
-                    enable on-demand Camera and Microphone streaming.
-                  </span>
-                </div>
-              ) : !cameraFrame ? (
-                <div className="empty-card">
-                  <Camera size={36} />
-                  <span>
-                    Click <strong>Start Camera</strong> to view live video or{' '}
-                    <strong>Listen Mic</strong> to stream live audio from your phone.
-                  </span>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', justifyContent: 'center' }}>
-                  <img
-                    src={`data:image/jpeg;base64,${cameraFrame}`}
-                    alt="Live Phone Camera"
-                    style={{
-                      maxHeight: '68vh',
-                      maxWidth: '100%',
-                      borderRadius: 12,
-                      border: '2px solid var(--border)',
-                    }}
-                  />
-                </div>
-              )}
-            </>
-          ) : activeTab === 'screen' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">
-                  Screen &amp; Remote Control ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
-                </h2>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                  {screenFrame && (
-                    <span className="pill ok">
-                      <span className="dot" /> {screenFps} FPS
-                    </span>
-                  )}
-                  {canScreen && (
-                    screenStreaming ? (
-                      <button
-                        className="secondary"
-                        onClick={() => sendCmd({ type: 'stop_screen' })}
-                      >
-                        Pause Stream
-                      </button>
-                    ) : (
-                      <button onClick={() => sendCmd({ type: 'start_screen' })}>
-                        Resume Stream
-                      </button>
-                    )
-                  )}
-                  {canTouch && (
-                    <div className="chip-group">
-                      <button
-                        className={`chip ${!interactMode ? 'active' : ''}`}
-                        onClick={() => setInteractMode(false)}
-                      >
-                        Just View
-                      </button>
-                      <button
-                        className={`chip ${interactMode ? 'active' : ''}`}
-                        onClick={() => setInteractMode(true)}
-                      >
-                        Interact
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {canTouch && interactMode && (
-                <div className="toolbar-row">
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      className="secondary"
-                      onClick={() => sendCmd({ type: 'remote_nav', action: 'back' })}
-                    >
-                      Back
-                    </button>
-                    <button
-                      className="secondary"
-                      onClick={() => sendCmd({ type: 'remote_nav', action: 'home' })}
-                    >
-                      Home
-                    </button>
-                    <button
-                      className="secondary"
-                      onClick={() => sendCmd({ type: 'remote_nav', action: 'recents' })}
-                    >
-                      Recents
-                    </button>
-                    <button
-                      className="secondary"
-                      onClick={() => sendCmd({ type: 'remote_nav', action: 'notifications' })}
-                    >
-                      Shade
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {!screenFrame ? (
-                <div className="empty-card">
-                  <Monitor size={36} />
-                  <strong style={{ color: 'var(--text)' }}>
-                    {!canScreen
-                      ? 'Screen Mirroring requires High or Very High Mode'
-                      : 'Waiting for screen frames...'}
-                  </strong>
-                  <span>
-                    On your phone, tap Start Service and choose <strong>High</strong> (Screen
-                    Mirroring) or <strong>Very High</strong> (Screen Mirroring + Remote Touch).
-                  </span>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-                  <div style={{ position: 'relative', display: 'inline-block' }}>
-                    <img
-                      src={`data:image/jpeg;base64,${screenFrame}`}
-                      alt="Live Phone Screen"
-                      draggable={false}
-                      onMouseDown={handleScreenMouseDown}
-                      onMouseUp={handleScreenMouseUp}
-                      style={{
-                        maxHeight: '70vh',
-                        maxWidth: '100%',
-                        borderRadius: 16,
-                        border: '2px solid var(--border)',
-                        cursor: canTouch && interactMode ? 'crosshair' : 'default',
-                        userSelect: 'none',
-                        display: 'block',
-                      }}
-                    />
-                    {tapRipple && (
-                      <span
-                        key={tapRipple.id}
-                        style={{
-                          position: 'absolute',
-                          left: `${tapRipple.xPct}%`,
-                          top: `${tapRipple.yPct}%`,
-                          width: 22,
-                          height: 22,
-                          marginLeft: -11,
-                          marginTop: -11,
-                          borderRadius: '50%',
-                          border: '2px solid #4f8cff',
-                          background: 'rgba(79, 140, 255, 0.35)',
-                          pointerEvents: 'none',
-                        }}
-                      />
-                    )}
-                  </div>
-                  <span style={{ fontSize: '0.82rem', color: 'var(--muted)' }}>
-                    {canTouch && interactMode
-                      ? 'Interact Mode: Click to tap or drag to swipe directly on the screen.'
-                      : 'View-Only Mode: Watching live screen without sending touches.'}
-                  </span>
-                </div>
-              )}
-            </>
-          ) : activeTab === 'gallery' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Gallery ({filteredMedia.length})</h2>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    className="secondary"
-                    onClick={() => {
-                      const next = galleryLimit + 300;
-                      setGalleryLimit(next);
-                      refreshGallery(next);
-                    }}
-                    disabled={loadingGallery}
-                  >
-                    Load More
-                  </button>
-                  <button className="secondary" onClick={() => refreshGallery()} disabled={loadingGallery}>
-                    <RefreshCw size={15} /> Refresh
-                  </button>
-                </div>
-              </div>
-
-              <div className="toolbar-row">
-                <div className="chip-group">
-                  <button
-                    className={`chip ${galleryFilter === 'all' ? 'active' : ''}`}
-                    onClick={() => setGalleryFilter('all')}
-                  >
-                    All
-                  </button>
-                  <button
-                    className={`chip ${galleryFilter === 'photos' ? 'active' : ''}`}
-                    onClick={() => setGalleryFilter('photos')}
-                  >
-                    Photos
-                  </button>
-                  <button
-                    className={`chip ${galleryFilter === 'videos' ? 'active' : ''}`}
-                    onClick={() => setGalleryFilter('videos')}
-                  >
-                    Videos
-                  </button>
-                </div>
-
-                <div className="search-box">
-                  <Search size={15} />
-                  <input
-                    type="text"
-                    placeholder="Search photos or videos..."
-                    value={gallerySearch}
-                    onChange={(e) => setGallerySearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {loadingGallery && mediaItems.length === 0 ? (
-                <div className="empty-card">Loading gallery from your phone...</div>
-              ) : filteredMedia.length === 0 ? (
-                <div className="empty-card">
-                  No matching media found. Make sure Gallery permission is granted on your phone.
-                </div>
-              ) : (
-                <div className="gallery-grid">
-                  {filteredMedia.map((item) => (
-                    <div
-                      key={item.id}
-                      className="media-card"
-                      onClick={() => sendCmd({ type: 'get_media_full', id: item.id })}
-                    >
-                      <div className="media-thumb-wrap">
-                        {item.thumbBase64 ? (
-                          <img
-                            className="media-thumb"
-                            src={`data:image/jpeg;base64,${item.thumbBase64}`}
-                            alt={item.name}
-                          />
-                        ) : (
-                          <div className="media-thumb">
-                            {item.isVideo ? <Video size={28} /> : <ImageIcon size={28} />}
-                          </div>
-                        )}
-                        {item.isVideo && (
-                          <span className="media-badge">
-                            <Video size={11} /> Video
-                          </span>
-                        )}
-                      </div>
-                      <div className="media-info">
-                        <div className="media-caption">{item.name}</div>
-                        <div className="media-sub">{formatBytes(item.size)}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : activeTab === 'storage' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Storage Explorer</h2>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    style={{ display: 'none' }}
-                    onChange={handleUploadChange}
-                  />
-                  <button onClick={() => fileInputRef.current?.click()}>
-                    <Upload size={15} /> Upload File
-                  </button>
-                  <button
-                    className="secondary"
-                    onClick={() => refreshFiles(currentPath)}
-                    disabled={loadingFiles}
-                  >
-                    <RefreshCw size={15} /> Refresh
-                  </button>
-                </div>
-              </div>
-
-              <div className="toolbar-row">
-                <div className="chip-group">
-                  {QUICK_FOLDERS.map((q) => (
-                    <button
-                      key={q.path}
-                      className={`chip ${currentPath === q.path ? 'active' : ''}`}
-                      onClick={() => refreshFiles(q.path)}
-                    >
-                      {q.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="search-box">
-                  <Search size={15} />
-                  <input
-                    type="text"
-                    placeholder="Filter this folder..."
-                    value={fileSearch}
-                    onChange={(e) => setFileSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="breadcrumbs">
-                <button className="secondary" style={{ padding: '4px 9px' }} onClick={handleGoUp}>
-                  <FolderUp size={14} /> Up
-                </button>
-                {breadcrumbs.map((crumb, idx) => (
-                  <React.Fragment key={crumb.path}>
-                    <ChevronRight size={14} color="var(--muted)" />
-                    <button
-                      className={`crumb-btn ${
-                        idx === breadcrumbs.length - 1 ? 'current' : ''
-                      }`}
-                      onClick={() => refreshFiles(crumb.path)}
-                    >
-                      {crumb.label}
-                    </button>
-                  </React.Fragment>
-                ))}
-              </div>
-
-              {loadingFiles && files.length === 0 ? (
-                <div className="empty-card">Loading folder contents...</div>
-              ) : filteredFiles.length === 0 ? (
-                <div className="empty-card">
-                  This folder is empty or All Files Access is not granted on your phone.
-                </div>
-              ) : (
-                <div className="file-list">
-                  {filteredFiles.map((entry) => (
-                    <div key={entry.path} className="file-row">
-                      <div
-                        className="file-main"
-                        onClick={() => {
-                          if (entry.isDirectory) refreshFiles(entry.path);
-                          else sendCmd({ type: 'download_file', path: entry.path });
-                        }}
-                      >
-                        {entry.isDirectory ? (
-                          <Folder size={20} color="#4f8cff" />
-                        ) : (
-                          <FileIcon size={20} color="#8e98b0" />
-                        )}
-                        <span className="file-name">{entry.name}</span>
-                      </div>
-                      {!entry.isDirectory ? (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <span className="file-meta">{formatBytes(entry.size)}</span>
-                          <button
-                            className="secondary"
-                            onClick={() => sendCmd({ type: 'download_file', path: entry.path })}
-                          >
-                            <Download size={14} /> Download
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          className="secondary"
-                          onClick={() => refreshFiles(entry.path)}
-                        >
-                          Open <ChevronRight size={14} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : activeTab === 'notifications' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Notifications ({filteredNotifications.length})</h2>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="secondary" onClick={() => setNotifications([])}>
-                    Clear
-                  </button>
-                  <button className="secondary" onClick={refreshNotifications}>
-                    <RefreshCw size={15} /> Sync History
-                  </button>
-                </div>
-              </div>
-
-              <div className="toolbar-row">
-                <div className="search-box">
-                  <Search size={15} />
-                  <input
-                    type="text"
-                    placeholder="Search app, title, or text..."
-                    value={notifSearch}
-                    onChange={(e) => setNotifSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {filteredNotifications.length === 0 ? (
-                <div className="empty-card">
-                  No notifications yet. Enable Notification Sync in your phone&apos;s settings to
-                  stream incoming notifications here.
-                </div>
-              ) : (
-                <div className="notif-list">
-                  {filteredNotifications.map((n) => (
-                    <div key={n.id} className="notif-card">
-                      <div className="notif-header">
-                        <span className="app-tag">{n.appName || n.packageName}</span>
-                        <span>{new Date(n.timestamp).toLocaleString()}</span>
-                      </div>
-                      {n.title && <div className="notif-title">{n.title}</div>}
-                      <div className="notif-text">{n.text}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : activeTab === 'calls' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Call Logs ({filteredCalls.length})</h2>
-                <button className="secondary" onClick={refreshCallLogs} disabled={loadingCalls}>
-                  <RefreshCw size={15} /> Refresh
-                </button>
-              </div>
-
-              <div className="toolbar-row">
-                <div className="search-box">
-                  <Search size={15} />
-                  <input
-                    type="text"
-                    placeholder="Search name, number, or type..."
-                    value={callSearch}
-                    onChange={(e) => setCallSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {loadingCalls && callLogs.length === 0 ? (
-                <div className="empty-card">Loading call logs from your phone...</div>
-              ) : filteredCalls.length === 0 ? (
-                <div className="empty-card">
-                  No call logs found. Grant Call Log permission on your phone to view &amp; stream
-                  calls.
-                </div>
-              ) : (
-                <div className="file-list">
-                  {filteredCalls.map((c) => (
-                    <div key={c.id} className="file-row">
-                      <div className="file-main" style={{ cursor: 'default' }}>
-                        {c.callType === 'incoming' ? (
-                          <PhoneIncoming size={18} color="#2ecc71" />
-                        ) : c.callType === 'outgoing' ? (
-                          <PhoneOutgoing size={18} color="#4f8cff" />
-                        ) : (
-                          <PhoneMissed size={18} color="#e74c3c" />
-                        )}
-                        <div style={{ minWidth: 0 }}>
-                          <div className="file-name">{c.name ? `${c.name} (${c.number})` : c.number}</div>
-                          <div className="file-meta">
-                            {c.callType.toUpperCase()} &bull; {formatDuration(c.duration)}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="file-meta">{new Date(c.date).toLocaleString()}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : activeTab === 'sms' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">SMS Messages ({filteredSms.length})</h2>
-                <button className="secondary" onClick={refreshSms} disabled={loadingSms}>
-                  <RefreshCw size={15} /> Refresh
-                </button>
-              </div>
-
-              <form
-                className="notif-card"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  sendCmd({ type: 'send_sms', address: smsTo.trim(), body: smsBody.trim() });
-                }}
-                style={{ gap: 10 }}
-              >
-                <strong style={{ fontSize: '0.92rem' }}>Send SMS</strong>
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  <input
-                    type="text"
-                    placeholder="Phone number (e.g. +1234567890)"
-                    value={smsTo}
-                    onChange={(e) => setSmsTo(e.target.value)}
-                    style={{ flex: '1 1 200px' }}
-                  />
-                  <input
-                    type="text"
-                    placeholder="Message text..."
-                    value={smsBody}
-                    onChange={(e) => setSmsBody(e.target.value)}
-                    style={{ flex: '2 1 320px' }}
-                  />
-                  <button type="submit">
-                    <Send size={15} /> Send
-                  </button>
-                </div>
-              </form>
-
-              <div className="toolbar-row">
-                <div className="search-box">
-                  <Search size={15} />
-                  <input
-                    type="text"
-                    placeholder="Search number or text..."
-                    value={smsSearch}
-                    onChange={(e) => setSmsSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {loadingSms && smsList.length === 0 ? (
-                <div className="empty-card">Loading SMS messages...</div>
-              ) : filteredSms.length === 0 ? (
-                <div className="empty-card">No SMS messages found or SMS permission not granted.</div>
-              ) : (
-                <div className="notif-list">
-                  {filteredSms.map((s) => (
-                    <div key={s.id} className="notif-card">
-                      <div className="notif-header">
-                        <span className="app-tag">
-                          {s.box === 'sent' ? 'Sent to ' : 'From '}
-                          {s.address}
-                        </span>
-                        <span>{new Date(s.date).toLocaleString()}</span>
-                      </div>
-                      <div className="notif-text">{s.body}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : activeTab === 'contacts' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Contacts ({filteredContacts.length})</h2>
-                <button className="secondary" onClick={refreshContacts} disabled={loadingContacts}>
-                  <RefreshCw size={15} /> Refresh
-                </button>
-              </div>
-
-              <div className="toolbar-row">
-                <div className="search-box">
-                  <Search size={15} />
-                  <input
-                    type="text"
-                    placeholder="Search contact name or number..."
-                    value={contactSearch}
-                    onChange={(e) => setContactSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              {loadingContacts && contacts.length === 0 ? (
-                <div className="empty-card">Loading contacts...</div>
-              ) : filteredContacts.length === 0 ? (
-                <div className="empty-card">No contacts found or Contacts permission not granted.</div>
-              ) : (
-                <div className="file-list">
-                  {filteredContacts.map((c) => (
-                    <div key={c.id} className="file-row">
-                      <div className="file-main" style={{ cursor: 'default' }}>
-                        <Users size={18} color="#4f8cff" />
-                        <div>
-                          <div className="file-name">{c.name}</div>
-                          <div className="file-meta">{c.number}</div>
-                        </div>
-                      </div>
-                      <button
-                        className="secondary"
-                        onClick={() => {
-                          setSmsTo(c.number);
-                          setActiveTab('sms');
-                        }}
-                      >
-                        <MessageSquare size={14} /> SMS
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : activeTab === 'location' ? (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Live Device Location</h2>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button
-                    className={liveLocation ? '' : 'secondary'}
-                    onClick={() => setLiveLocation((v) => !v)}
-                  >
-                    {liveLocation ? 'Live 3s: ON' : 'Live 3s: OFF'}
-                  </button>
-                  <button className="secondary" onClick={refreshLocation} disabled={loadingLocation}>
-                    <RefreshCw size={15} /> Refresh Now
-                  </button>
-                </div>
-              </div>
-
-              {!location ? (
-                <div className="empty-card">
-                  <MapPin size={34} />
-                  <span>
-                    {loadingLocation
-                      ? 'Requesting GPS/Network fix from your phone...'
-                      : 'Click "Refresh Now" to fetch your phone coordinates.'}
-                  </span>
-                </div>
-              ) : (
-                <>
-                  <LiveMap location={location} />
-
-                  <div className="location-grid">
-                    <div className="stat-card">
-                      <div className="stat-label">Coordinates</div>
-                      <div className="stat-value">
-                        {location.latitude.toFixed(6)}, {location.longitude.toFixed(6)}
-                      </div>
-                    </div>
-                    <div className="stat-card">
-                      <div className="stat-label">Accuracy</div>
-                      <div className="stat-value">±{Math.round(location.accuracy)} meters</div>
-                    </div>
-                    <div className="stat-card">
-                      <div className="stat-label">Provider</div>
-                      <div className="stat-value">{location.provider.toUpperCase()}</div>
-                    </div>
-                    <div className="stat-card">
-                      <div className="stat-label">Last Updated</div>
-                      <div className="stat-value">
-                        {new Date(location.timestamp).toLocaleTimeString()}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                    <a
-                      className="btn-link"
-                      href={`https://maps.google.com/?q=${location.latitude},${location.longitude}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <ExternalLink size={15} /> Open in Google Maps
-                    </a>
-                    <a
-                      className="btn-link secondary"
-                      href={`https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}#map=16/${location.latitude}/${location.longitude}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <ExternalLink size={15} /> Open in OpenStreetMap
-                    </a>
-                  </div>
-                </>
-              )}
-            </>
-          ) : (
-            <>
-              <div className="section-header">
-                <h2 className="section-title">Device Health &amp; Tools</h2>
-                <button className="secondary" onClick={refreshTools}>
-                  <RefreshCw size={15} /> Refresh All
-                </button>
-              </div>
-
-              {deviceInfo && (
-                <div className="location-grid">
-                  <div className="stat-card">
-                    <div className="stat-label">Model &amp; OS</div>
-                    <div className="stat-value">
-                      {deviceInfo.model} (Android {deviceInfo.androidVersion})
-                    </div>
-                  </div>
-                  <div className="stat-card">
-                    <div className="stat-label">Battery</div>
-                    <div className="stat-value">
-                      {deviceInfo.batteryPct}% {deviceInfo.isCharging ? '⚡ Charging' : ''}
-                    </div>
-                  </div>
-                  <div className="stat-card">
-                    <div className="stat-label">Storage Free</div>
-                    <div className="stat-value">
-                      {formatBytes(deviceInfo.storageFreeBytes)} /{' '}
-                      {formatBytes(deviceInfo.storageTotalBytes)}
-                    </div>
-                  </div>
-                  <div className="stat-card">
-                    <div className="stat-label">Find My Phone Ring</div>
-                    <div style={{ marginTop: 6 }}>
-                      {isRinging ? (
-                        <button onClick={() => sendCmd({ type: 'stop_ring' })}>
-                          <Volume2 size={15} /> Stop Ringing
-                        </button>
-                      ) : (
-                        <button onClick={() => sendCmd({ type: 'start_ring' })}>
-                          <Volume2 size={15} /> Ring Phone
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {Object.keys(moduleHealth).length > 0 && (
-                <div className="notif-card" style={{ gap: 10 }}>
-                  <strong>Module Health (Isolated Self-Healing)</strong>
-                  <div className="location-grid">
-                    {Object.entries(moduleHealth).map(([mod, info]) => (
-                      <div key={mod} className="stat-card">
-                        <div className="stat-label" style={{ textTransform: 'uppercase' }}>
-                          {mod}
-                        </div>
-                        <div
-                          className="stat-value"
-                          style={{ color: info.status === 'broken' ? '#ffb3ab' : '#8df0b4' }}
-                        >
-                          {info.status === 'broken' ? 'BROKEN' : 'OK'}
-                        </div>
-                        {info.error && (
-                          <div style={{ fontSize: '0.78rem', color: 'var(--muted)', marginTop: 4 }}>
-                            {info.error}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="notif-card" style={{ gap: 10 }}>
-                <strong>Quick Actions</strong>
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  <input
-                    type="text"
-                    placeholder="Text to copy to phone clipboard..."
-                    value={clipText}
-                    onChange={(e) => setClipText(e.target.value)}
-                    style={{ flex: '2 1 260px' }}
-                  />
-                  <button
-                    className="secondary"
-                    onClick={() => clipText.trim() && sendCmd({ type: 'set_clipboard', text: clipText })}
-                  >
-                    <Clipboard size={15} /> Copy to Phone
-                  </button>
-                </div>
-                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  <input
-                    type="text"
-                    placeholder="URL to open on phone (https://...)..."
-                    value={openUrlInput}
-                    onChange={(e) => setOpenUrlInput(e.target.value)}
-                    style={{ flex: '2 1 260px' }}
-                  />
-                  <button
-                    className="secondary"
-                    onClick={() =>
-                      openUrlInput.trim() && sendCmd({ type: 'open_url', url: openUrlInput.trim() })
-                    }
-                  >
-                    <ExternalLink size={15} /> Open on Phone
-                  </button>
-                </div>
-              </div>
-
-              <div className="notif-card" style={{ gap: 8 }}>
-                <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Calendar size={16} /> Upcoming Calendar Events ({calendarEvents.length})
-                </strong>
-                {calendarEvents.length === 0 ? (
-                  <span style={{ color: 'var(--muted)', fontSize: '0.88rem' }}>
-                    No upcoming events or Calendar permission not granted.
-                  </span>
-                ) : (
-                  calendarEvents.slice(0, 10).map((ev) => (
-                    <div key={ev.id} className="file-row">
-                      <span>{ev.title}</span>
-                      <span className="file-meta">{new Date(ev.start).toLocaleString()}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-
-              <div className="notif-card" style={{ gap: 8 }}>
-                <strong>Installed User Apps ({installedApps.filter((a) => !a.isSystem).length})</strong>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {installedApps
-                    .filter((a) => !a.isSystem)
-                    .slice(0, 50)
-                    .map((app) => (
-                      <span key={app.packageName} className="app-tag">
-                        {app.name}
-                      </span>
-                    ))}
-                </div>
-              </div>
-            </>
-          )}
+          ) : renderActiveTab()}
         </main>
       </div>
 
       {previewMedia && (
         <div className="modal-backdrop" onClick={() => setPreviewMedia(null)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="media-preview-title"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setPreviewMedia(null);
+            }}
+          >
             <div className="topbar-row">
-              <strong>{previewMedia.name}</strong>
+              <strong id="media-preview-title">{previewMedia.name}</strong>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button
                   onClick={() =>
