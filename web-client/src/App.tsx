@@ -51,6 +51,7 @@ import type {
   ServerMessage,
   SmsEntry,
 } from './types';
+import LiveMap from './LiveMap';
 
 type Tab =
   | 'terminal'
@@ -1850,23 +1851,7 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div
-                    style={{
-                      borderRadius: 12,
-                      overflow: 'hidden',
-                      border: '1px solid var(--border)',
-                      height: 360,
-                      background: 'var(--panel)',
-                    }}
-                  >
-                    <iframe
-                      title="Live Phone Location Map"
-                      width="100%"
-                      height="100%"
-                      style={{ border: 0 }}
-                      src={`https://www.openstreetmap.org/export/embed.html?bbox=${location.longitude - 0.005}%2C${location.latitude - 0.005}%2C${location.longitude + 0.005}%2C${location.latitude + 0.005}&layer=mapnik&marker=${location.latitude}%2C${location.longitude}`}
-                    />
-                  </div>
+                  <LiveMap location={location} />
 
                   <div className="location-grid">
                     <div className="stat-card">
