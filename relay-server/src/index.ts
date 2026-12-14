@@ -30,12 +30,14 @@ interface EncryptedEnvelope {
 interface DeviceSession {
   ws: WebSocket;
   tokenHash: Buffer;
-  client: WebSocket | null; // Strict 1-to-1: max 1 active client per device
+  client: WebSocket | null; // Strict 1-to-1: max 1 active client IP per device
+  clientIp: string | null;
 }
 
 interface PendingClient {
   ws: WebSocket;
   tokenHash: Buffer;
+  ip: string;
 }
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
@@ -309,6 +311,7 @@ wss.on('connection', (ws, req) => {
         }
 
         let pairedClient: WebSocket | null = existing?.client ?? null;
+        let pairedClientIp: string | null = existing?.clientIp ?? null;
         if (existing && existing.ws !== ws && existing.ws.readyState === WebSocket.OPEN) {
           existing.ws.close(4000, 'Replaced by new device connection');
         }
@@ -316,12 +319,16 @@ wss.on('connection', (ws, req) => {
         const waiting = pendingClients.get(deviceId);
         if (waiting) {
           if (tokensEqual(waiting.tokenHash, tokenHash) && waiting.ws.readyState === WebSocket.OPEN) {
-            if (!pairedClient || pairedClient.readyState !== WebSocket.OPEN) {
+            if (!pairedClient || pairedClient.readyState !== WebSocket.OPEN || pairedClientIp === waiting.ip) {
+              if (pairedClient && pairedClient !== waiting.ws && pairedClient.readyState === WebSocket.OPEN) {
+                pairedClient.close(4000, 'Replaced by same-IP reconnect');
+              }
               pairedClient = waiting.ws;
+              pairedClientIp = waiting.ip;
             } else {
               sendJson(waiting.ws, {
                 type: 'error',
-                message: '1-to-1 lock: Another client is already connected to this device',
+                message: '1-to-1 lock: Another PC is already connected to this phone',
               });
               waiting.ws.close(4009, '1-to-1 lock');
             }
@@ -333,13 +340,13 @@ wss.on('connection', (ws, req) => {
         }
 
         clearAuthFailures(ip);
-        devices.set(deviceId, { ws, tokenHash, client: pairedClient });
+        devices.set(deviceId, { ws, tokenHash, client: pairedClient, clientIp: pairedClientIp });
         socketMeta.set(ws, { role: 'device', deviceId, ip, msgCount: 0, windowStart: Date.now() });
         sendJson(ws, { type: 'auth_ok', role: 'device', deviceId });
         notifyClientDeviceStatus(deviceId, true);
         console.log(`[relay] Device connected: ${deviceId}`);
       } else {
-        // Strict 1-to-1 client authentication
+        // Strict 1-to-1 client authentication (1 IP = 1 PC; same IP can always reconnect seamlessly)
         const session = devices.get(deviceId);
         if (session) {
           if (!tokensEqual(session.tokenHash, tokenHash)) {
@@ -349,35 +356,44 @@ wss.on('connection', (ws, req) => {
             return;
           }
           if (session.client && session.client !== ws && session.client.readyState === WebSocket.OPEN) {
-            sendJson(ws, {
-              type: 'error',
-              message: '1-to-1 lock: Another PC/browser is already connected to this phone',
-            });
-            ws.close(4009, '1-to-1 lock');
-            return;
+            if (session.clientIp === ip) {
+              session.client.close(4000, 'Replaced by same-IP reconnect');
+            } else {
+              sendJson(ws, {
+                type: 'error',
+                message: '1-to-1 lock: Another PC is already connected to this phone',
+              });
+              ws.close(4009, '1-to-1 lock');
+              return;
+            }
           }
           clearAuthFailures(ip);
           session.client = ws;
+          session.clientIp = ip;
           socketMeta.set(ws, { role: 'client', deviceId, ip, msgCount: 0, windowStart: Date.now() });
           sendJson(ws, { type: 'auth_ok', role: 'client', deviceId, deviceOnline: true });
           replayStoredEnvelopes(ws, deviceId);
-          console.log(`[relay] 1-to-1 client connected to online device: ${deviceId}`);
+          console.log(`[relay] 1-to-1 client connected (${ip}) to online device: ${deviceId}`);
         } else {
           const waiting = pendingClients.get(deviceId);
           if (waiting && waiting.ws !== ws && waiting.ws.readyState === WebSocket.OPEN) {
-            sendJson(ws, {
-              type: 'error',
-              message: '1-to-1 lock: Another PC/browser is already waiting for this phone',
-            });
-            ws.close(4009, '1-to-1 lock');
-            return;
+            if (waiting.ip === ip) {
+              waiting.ws.close(4000, 'Replaced by same-IP reconnect');
+            } else {
+              sendJson(ws, {
+                type: 'error',
+                message: '1-to-1 lock: Another PC is already waiting for this phone',
+              });
+              ws.close(4009, '1-to-1 lock');
+              return;
+            }
           }
           clearAuthFailures(ip);
-          pendingClients.set(deviceId, { ws, tokenHash });
+          pendingClients.set(deviceId, { ws, tokenHash, ip });
           socketMeta.set(ws, { role: 'client', deviceId, ip, msgCount: 0, windowStart: Date.now() });
           sendJson(ws, { type: 'auth_ok', role: 'client', deviceId, deviceOnline: false });
           replayStoredEnvelopes(ws, deviceId);
-          console.log(`[relay] 1-to-1 client waiting for offline device: ${deviceId}`);
+          console.log(`[relay] 1-to-1 client waiting (${ip}) for offline device: ${deviceId}`);
         }
       }
       return;
@@ -440,7 +456,11 @@ wss.on('connection', (ws, req) => {
           const curClient = session.client;
           const clientMeta = socketMeta.get(curClient);
           if (clientMeta) {
-            pendingClients.set(meta.deviceId, { ws: curClient, tokenHash: session.tokenHash });
+            pendingClients.set(meta.deviceId, {
+              ws: curClient,
+              tokenHash: session.tokenHash,
+              ip: clientMeta.ip,
+            });
           }
         }
         devices.delete(meta.deviceId);
@@ -451,6 +471,7 @@ wss.on('connection', (ws, req) => {
       const session = devices.get(meta.deviceId);
       if (session && session.client === ws) {
         session.client = null;
+        session.clientIp = null;
       }
       const waiting = pendingClients.get(meta.deviceId);
       if (waiting && waiting.ws === ws) {

@@ -812,11 +812,15 @@ export default function App() {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (wsRef.current !== ws) return;
         setRelayConnecting(false);
         setRelayConnected(false);
         setDeviceOnline(false);
+        if (ev.code === 4009 || ev.code === 4004) {
+          wantConnectedRef.current = false;
+          return;
+        }
         if (wantConnectedRef.current && reconnectTimerRef.current === null) {
           setErrorMsg('Relay connection closed. Retrying…');
           reconnectTimerRef.current = window.setTimeout(() => {
