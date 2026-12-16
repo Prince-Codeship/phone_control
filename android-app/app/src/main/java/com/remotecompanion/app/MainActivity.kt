@@ -148,33 +148,53 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
+
+        findViewById<Button>(R.id.accessibilityButton).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
     }
 
     private fun showShareLevelDialog(url: String, id: String, tok: String) {
         val options = arrayOf(
             "Basic — Files, Gallery, Notifs, Calls, SMS, Location, Status",
-            "Full — Basic + Live Camera & Microphone"
+            "Mid — Basic + Live Camera & Microphone",
+            "High — Mid + Screen Snapshots & Remote Touch (Accessibility)"
         )
         AlertDialog.Builder(this)
             .setTitle("Select Share Level")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_BASIC)
-                    1 -> startMidCameraMic(url, id, tok)
+                    1 -> startMidOrHigh(url, id, tok, RemoteCompanionService.SHARE_MID)
+                    2 -> startMidOrHigh(url, id, tok, RemoteCompanionService.SHARE_HIGH)
                 }
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun startMidCameraMic(url: String, id: String, tok: String) {
+    private fun startMidOrHigh(url: String, id: String, tok: String, level: String) {
         val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (!hasCam || !hasMic) {
             Toast.makeText(this, "Tap '1. Grant All Standard Permissions' for Camera & Mic first", Toast.LENGTH_LONG).show()
             return
         }
-        launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_MID)
+        if (level == RemoteCompanionService.SHARE_HIGH && !RemoteControlAccessibilityService.isRunning()) {
+            AlertDialog.Builder(this)
+                .setTitle("Accessibility Needed for Screen & Touch")
+                .setMessage("Enable 'Companion Screen & Touch Control' in Accessibility Settings first (on Android 13+, allow restricted settings in App Info if greyed out).")
+                .setPositiveButton("Open Accessibility") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+                .setNeutralButton("Continue as Mid") { _, _ ->
+                    launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_MID)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        launchCompanionService(url, id, tok, level)
     }
 
     private fun launchCompanionService(
@@ -210,10 +230,11 @@ class MainActivity : AppCompatActivity() {
             ?.contains(packageName) == true
         val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val accOk = RemoteControlAccessibilityService.isRunning()
 
         permSummaryText.text =
             "Loc:${flag(locOk)} Calls:${flag(callOk)} SMS:${flag(smsOk)} Contacts:${flag(contactsOk)}\n" +
-            "Files:${flag(filesOk)} Notif:${flag(notifOk)} Cam:${flag(camOk)} Mic:${flag(micOk)}"
+            "Files:${flag(filesOk)} Notif:${flag(notifOk)} Cam:${flag(camOk)} Mic:${flag(micOk)} Screen/Touch:${flag(accOk)}"
     }
 
     private fun promptAppPin(rootView: View) {

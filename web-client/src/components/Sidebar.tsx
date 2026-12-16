@@ -9,6 +9,7 @@ import {
   Image as ImageIcon,
   MapPin,
   MessageSquare,
+  Monitor,
   MoreHorizontal,
   Phone,
   Smartphone,
@@ -54,6 +55,7 @@ export default function Sidebar({
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const moreTabs: Tab[] = [
+    'screen',
     'camera',
     'smooth-video',
     'location',
@@ -119,6 +121,7 @@ export default function Sidebar({
         {navButton('tools', 'Device status & tools', <BatteryCharging size={17} />)}
 
         <div className="nav-section">Remote Control</div>
+        {navButton('screen', 'Screen & Touch', <Monitor size={17} />)}
         {navButton('camera', 'Camera & Mic', <Camera size={17} />)}
         {navButton('smooth-video', 'Smooth Video', <Film size={17} />)}
 
