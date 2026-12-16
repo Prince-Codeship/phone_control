@@ -101,18 +101,36 @@ function createRequestId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
+const DEFAULT_RELAY_URL = 'wss://phone-control-fn58.onrender.com';
+const DEFAULT_DEVICE_ID = 'phone-gdv3z4ps1lzqbvophfuxxkic';
+const DEFAULT_TOKEN = 'TIt4uBYnQQOUSs2y87fu9QdY2GpLKkiTIyomBBRamhAtTCcIDJpnZ20Z2NSn9lOM';
+
+function getInitialDeviceId(): string {
+  const stored = localStorage.getItem('mrc_deviceId');
+  if (!stored || stored === 'my-phone') {
+    localStorage.setItem('mrc_deviceId', DEFAULT_DEVICE_ID);
+    return DEFAULT_DEVICE_ID;
+  }
+  return stored;
+}
+
+function getInitialToken(): string {
+  const stored = localStorage.getItem('mrc_token');
+  if (!stored || stored === '24273114') {
+    localStorage.setItem('mrc_token', DEFAULT_TOKEN);
+    return DEFAULT_TOKEN;
+  }
+  return stored;
+}
+
 export default function App() {
   const [relayUrl, setRelayUrl] = useState(
-    () => localStorage.getItem('mrc_relay') || 'wss://phone-control-fn58.onrender.com'
+    () => localStorage.getItem('mrc_relay') || DEFAULT_RELAY_URL
   );
-  const [deviceId, setDeviceId] = useState(
-    () => localStorage.getItem('mrc_deviceId') || 'phone-gdv3z4ps1lzqbvophfuxxkic'
-  );
-  const [token, setToken] = useState(
-    () => localStorage.getItem('mrc_token') || 'TIt4uBYnQQOUSs2y87fu9QdY2GpLKkiTIyomBBRamhAtTCcIDJpnZ20Z2NSn9lOM'
-  );
+  const [deviceId, setDeviceId] = useState(getInitialDeviceId);
+  const [token, setToken] = useState(getInitialToken);
 
-  const initialId = localStorage.getItem('mrc_deviceId') || 'phone-gdv3z4ps1lzqbvophfuxxkic';
+  const initialId = useMemo(getInitialDeviceId, []);
   const initialCache = useMemo(() => readCache(initialId), [initialId]);
 
   const [relayConnected, setRelayConnected] = useState(false);
@@ -1488,7 +1506,7 @@ export default function App() {
                 <input
                   id="device-id"
                   type="text"
-                  placeholder="my-phone"
+                  placeholder={DEFAULT_DEVICE_ID}
                   value={deviceId}
                   onChange={(e) => setDeviceId(e.target.value)}
                   autoComplete="off"
