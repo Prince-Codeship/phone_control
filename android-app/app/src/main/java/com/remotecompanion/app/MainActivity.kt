@@ -149,12 +149,16 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
+
+        findViewById<Button>(R.id.accessibilityButton).setOnClickListener {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
     }
 
     private fun showShareLevelDialog(url: String, id: String, tok: String) {
         val options = arrayOf(
             "Basic — Files, Gallery, Notifs, Calls, SMS, Location, Status",
-            "Full — Basic + Live Camera & Microphone"
+            "Mid — Basic + Camera, Mic & Screen Snapshots (1 FPS)"
         )
         AlertDialog.Builder(this)
             .setTitle("Select Share Level")
@@ -216,10 +220,11 @@ class MainActivity : AppCompatActivity() {
         } else true
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val screenOk = ScreenSnapshotAccessibilityService.isRunning()
 
         permSummaryText.text =
             "Loc:${flag(locOk)} BgLoc:${flag(bgLocOk)} Calls:${flag(callOk)} SMS:${flag(smsOk)} Contacts:${flag(contactsOk)}\n" +
-            "Files:${flag(filesOk)} Notif:${flag(notifOk)} Cam:${flag(camOk)} Mic:${flag(micOk)} Bat:${flag(batOk)}"
+            "Files:${flag(filesOk)} Notif:${flag(notifOk)} Cam:${flag(camOk)} Mic:${flag(micOk)} Screen:${flag(screenOk)} Bat:${flag(batOk)}"
     }
 
     private fun promptAppPin(rootView: View) {

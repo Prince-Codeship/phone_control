@@ -70,6 +70,8 @@ class RemoteCompanionService : Service() {
     private var e2eeKey: SecretKey? = null
     private var cachedKeySeed: String = ""
     private var shareLevel = SHARE_BASIC
+    @Volatile
+    private var screenStreaming = false
     private val moduleHealth = ConcurrentHashMap<String, JSONObject>()
     private val offlineQueue = ConcurrentLinkedQueue<String>()
 
@@ -478,6 +480,11 @@ class RemoteCompanionService : Service() {
                 "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
                 "get_activity_logs" -> ActivityMonitor.getHistoryJson()
                 "get_module_health" -> getModuleHealthJson()
+                "start_screen" -> handleStartScreen()
+                "stop_screen" -> {
+                    stopScreenSnapshots()
+                    JSONObject().apply { put("type", "screen_state"); put("active", false) }
+                }
                 "start_camera" -> handleStartCamera(msg.optString("facing", "back"))
                 "stop_camera" -> {
                     cameraMicManager?.stopCamera()
@@ -524,7 +531,7 @@ class RemoteCompanionService : Service() {
         "get_apps" -> "apps"
         "start_camera" -> "camera"
         "start_mic" -> "mic"
-        "start_screen", "remote_tap", "remote_swipe", "remote_nav" -> "screen"
+        "start_screen" -> "screen"
         else -> null
     }
 
@@ -549,6 +556,62 @@ class RemoteCompanionService : Service() {
         return JSONObject().apply {
             put("type", "module_health")
             put("modules", mapObj)
+        }
+    }
+
+    private val screenSnapshotRunnable = object : Runnable {
+        override fun run() {
+            if (!shouldRun || !screenStreaming || shareLevel != SHARE_MID) return
+            val svc = ScreenSnapshotAccessibilityService.getInstance()
+            if (svc != null && isWsConnected) {
+                svc.captureSnapshotBase64(
+                    onResult = { b64, w, h ->
+                        val frame = JSONObject().apply {
+                            put("type", "screen_frame")
+                            put("dataBase64", b64)
+                            put("width", w)
+                            put("height", h)
+                        }
+                        safeSend(frame.toString(), isMediaFrame = true)
+                        recordModuleHealth("screen", "ok", "")
+                    },
+                    onError = { err ->
+                        recordModuleHealth("screen", "broken", err)
+                    }
+                )
+            }
+            mainHandler.postDelayed(this, 1100)
+        }
+    }
+
+    private fun startScreenSnapshots() {
+        screenStreaming = true
+        mainHandler.removeCallbacks(screenSnapshotRunnable)
+        mainHandler.postDelayed(screenSnapshotRunnable, 200)
+    }
+
+    private fun stopScreenSnapshots() {
+        screenStreaming = false
+        mainHandler.removeCallbacks(screenSnapshotRunnable)
+    }
+
+    private fun handleStartScreen(): JSONObject {
+        if (shareLevel != SHARE_MID) {
+            return JSONObject().apply {
+                put("type", "error")
+                put("message", "Screen snapshots require Mid mode on phone")
+            }
+        }
+        if (!ScreenSnapshotAccessibilityService.isRunning()) {
+            return JSONObject().apply {
+                put("type", "error")
+                put("message", "Enable Companion Screen Snapshots in Accessibility Settings")
+            }
+        }
+        startScreenSnapshots()
+        return JSONObject().apply {
+            put("type", "screen_state")
+            put("active", true)
         }
     }
 
@@ -660,6 +723,7 @@ class RemoteCompanionService : Service() {
         shouldRun = false
         isRunning = false
         isWsConnected = false
+        stopScreenSnapshots()
         instance = null
         currentStatus = "Stopped"
         unregisterNetworkHealCallback()

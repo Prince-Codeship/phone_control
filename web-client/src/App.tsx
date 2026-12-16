@@ -137,7 +137,7 @@ export default function App() {
 
   // Camera & Mic state
   const [screenFrame, setScreenFrame] = useState<string | null>(null);
-  const [screenStreaming, setScreenStreaming] = useState(true);
+  const [screenStreaming, setScreenStreaming] = useState(false);
   const [interactMode, setInteractMode] = useState(true);
   const [screenFps, setScreenFps] = useState(0);
   const [tapRipple, setTapRipple] = useState<{ xPct: number; yPct: number; id: number } | null>(
@@ -1107,16 +1107,9 @@ export default function App() {
           <ScreenTab
             deviceInfo={deviceInfo}
             screenFrame={screenFrame}
-            screenFps={screenFps}
-            sendCmd={sendCmd}
-            canScreen={Boolean(canScreen)}
             screenStreaming={screenStreaming}
-            canTouch={Boolean(canTouch)}
-            interactMode={interactMode}
-            setInteractMode={setInteractMode}
-            tapRipple={tapRipple}
-            handleScreenMouseDown={handleScreenMouseDown}
-            handleScreenMouseUp={handleScreenMouseUp}
+            canScreen={canCameraMic}
+            sendCmd={sendCmd}
           />
         );
       case 'camera':
