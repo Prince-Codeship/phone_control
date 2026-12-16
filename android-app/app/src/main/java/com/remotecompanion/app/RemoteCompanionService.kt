@@ -100,12 +100,7 @@ class RemoteCompanionService : Service() {
             return START_NOT_STICKY
         }
 
-        val fromActivity = intent?.getBooleanExtra(EXTRA_FROM_ACTIVITY, false) ?: false
         if (shareLevel != SHARE_BASIC && shareLevel != SHARE_MID) {
-            shareLevel = SHARE_BASIC
-        }
-        if (!fromActivity && shareLevel == SHARE_MID) {
-            // Android 14+ forbids camera/microphone FGS types when restarted from background
             shareLevel = SHARE_BASIC
         }
 
@@ -116,7 +111,7 @@ class RemoteCompanionService : Service() {
 
         createNotificationChannel()
         val notification = buildNotification("Connecting ($shareLevel)...")
-        startForegroundSafely(notification, fromActivity)
+        startForegroundSafely(notification)
 
         shouldRun = true
         isRunning = true
@@ -156,6 +151,11 @@ class RemoteCompanionService : Service() {
                 safeSend(chunk.toString(), isMediaFrame = true)
             },
             onError = { errMsg ->
+                if (errMsg.contains("Camera", ignoreCase = true)) {
+                    recordModuleHealth("camera", "broken", errMsg)
+                } else if (errMsg.contains("Mic", ignoreCase = true)) {
+                    recordModuleHealth("mic", "broken", errMsg)
+                }
                 val err = JSONObject().apply {
                     put("type", "error")
                     put("message", errMsg)
@@ -182,7 +182,7 @@ class RemoteCompanionService : Service() {
         return START_STICKY
     }
 
-    private fun startForegroundSafely(notification: Notification, fromActivity: Boolean) {
+    private fun startForegroundSafely(notification: Notification) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification)
             return
@@ -195,29 +195,49 @@ class RemoteCompanionService : Service() {
             Manifest.permission.ACCESS_COARSE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-        val hasBgLoc = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_BACKGROUND_LOCATION
-        ) == PackageManager.PERMISSION_GRANTED
-
         var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm && (fromActivity || hasBgLoc)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm) {
             fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && fromActivity && shareLevel == SHARE_MID) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && shareLevel == SHARE_MID) {
             val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
             val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (hasCam) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             if (hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
+
         try {
             startForeground(NOTIFICATION_ID, notification, fgsType)
+            if (shareLevel == SHARE_MID) {
+                recordModuleHealth("camera", "ok", "")
+                recordModuleHealth("mic", "ok", "")
+            }
         } catch (_: Throwable) {
-            // Fallback to DATA_SYNC if OEM/OS restricts location/camera/mic FGS types
+            // Keep shareLevel as-is; fall back FGS types and report restricted modules as broken
+            val locOnlyType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
             try {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                startForeground(NOTIFICATION_ID, notification, locOnlyType)
+                if (shareLevel == SHARE_MID) {
+                    recordModuleHealth("camera", "broken", "OS blocked background camera FGS on restart")
+                    recordModuleHealth("mic", "broken", "OS blocked background mic FGS on restart")
+                }
             } catch (_: Throwable) {
-                startForeground(NOTIFICATION_ID, notification)
+                try {
+                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                } catch (_: Throwable) {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                if (hasLocPerm) {
+                    recordModuleHealth("location", "broken", "OS blocked background location FGS on restart")
+                }
+                if (shareLevel == SHARE_MID) {
+                    recordModuleHealth("camera", "broken", "OS blocked background camera FGS on restart")
+                    recordModuleHealth("mic", "broken", "OS blocked background mic FGS on restart")
+                }
             }
         }
     }
@@ -428,6 +448,9 @@ class RemoteCompanionService : Service() {
             when (type) {
                 "auth_ok" -> {
                     flushOfflineQueue()
+                    if (moduleHealth.isNotEmpty()) {
+                        safeSend(getModuleHealthJson().toString())
+                    }
                     ExtrasHandler.getDeviceStatus(this, shareLevel)
                 }
                 "get_device_info" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
