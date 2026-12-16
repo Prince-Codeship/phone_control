@@ -110,9 +110,6 @@ export default function App() {
   const [token, setToken] = useState(
     () => localStorage.getItem('mrc_token') || '24273114'
   );
-  const [e2eeEnabled, setE2eeEnabled] = useState(
-    () => localStorage.getItem('mrc_e2ee') === 'true'
-  );
 
   const initialId = localStorage.getItem('mrc_deviceId') || 'my-phone';
   const initialCache = useMemo(() => readCache(initialId), [initialId]);
@@ -248,20 +245,14 @@ export default function App() {
   const lastAutoFetchRef = useRef(0);
 
   const sendEncrypted = useCallback((ws: WebSocket | null, payload: Record<string, unknown>) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const json = JSON.stringify(payload);
-    if (!e2eeEnabled) {
-      ws.send(json);
-      return;
-    }
     const key = e2eeKeyRef.current;
-    if (!key) return;
-    void encryptEnvelope(json, key).then((envelope) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !key) return;
+    void encryptEnvelope(JSON.stringify(payload), key).then((envelope) => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(envelope);
       }
     });
-  }, [e2eeEnabled]);
+  }, []);
 
   const pumpThumbQueue = useCallback((ws: WebSocket | null) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
@@ -500,29 +491,24 @@ export default function App() {
         localStorage.setItem('mrc_relay', trimmedRelayUrl);
         localStorage.setItem('mrc_deviceId', trimmedId);
         localStorage.setItem('mrc_token', trimmedToken);
-        localStorage.setItem('mrc_e2ee', String(e2eeEnabled));
       } catch {
         // A storage restriction should not prevent a live connection attempt.
       }
 
       setRelayConnecting(true);
-      let relayAuthToken = trimmedToken;
-      if (e2eeEnabled) {
-        try {
-          const [authTok, aesKey] = await Promise.all([
-            deriveRelayAuthToken(trimmedToken),
-            deriveAesKey(trimmedToken, trimmedId),
-          ]);
-          relayAuthToken = authTok;
-          e2eeKeyRef.current = aesKey;
-        } catch {
-          setRelayConnecting(false);
-          setShowSettings(true);
-          setErrorMsg('Web Crypto E2EE initialization failed in this browser context.');
-          return;
-        }
-      } else {
-        e2eeKeyRef.current = null;
+      let relayAuthToken = '';
+      try {
+        const [authTok, aesKey] = await Promise.all([
+          deriveRelayAuthToken(trimmedToken),
+          deriveAesKey(trimmedToken, trimmedId),
+        ]);
+        relayAuthToken = authTok;
+        e2eeKeyRef.current = aesKey;
+      } catch {
+        setRelayConnecting(false);
+        setShowSettings(true);
+        setErrorMsg('Web Crypto E2EE initialization failed in this browser context.');
+        return;
       }
 
       let ws: WebSocket;
@@ -851,7 +837,7 @@ export default function App() {
         setErrorMsg('Could not reach the relay. Check the URL, network, and relay availability.');
       };
     },
-    [currentPath, deviceId, e2eeEnabled, playPcmChunk, pumpThumbQueue, refreshFiles, relayUrl, sendEncrypted, token]
+    [currentPath, deviceId, playPcmChunk, pumpThumbQueue, refreshFiles, relayUrl, sendEncrypted, token]
   );
 
   // Staggered auto-fetch once phone comes online (30s cooldown prevents reconnect storms)
@@ -1262,9 +1248,9 @@ export default function App() {
                 </span>
               )}
               {relayConnected && (
-                <span className={`pill ${e2eeEnabled ? 'ok' : 'warn'}`}>
+                <span className="pill ok">
                   <span className="dot" />
-                  {e2eeEnabled ? 'E2EE: AES-256-GCM' : 'Legacy APK Mode'}
+                  E2EE: AES-256-GCM
                 </span>
               )}
               {brokenModules.length > 0 && (
@@ -1281,17 +1267,6 @@ export default function App() {
             </div>
 
             <div className="topbar-actions">
-              <button
-                type="button"
-                className={e2eeEnabled ? 'secondary' : ''}
-                onClick={() => {
-                  const next = !e2eeEnabled;
-                  setE2eeEnabled(next);
-                  localStorage.setItem('mrc_e2ee', String(next));
-                }}
-              >
-                {e2eeEnabled ? 'E2EE: ON (v1.3+)' : 'E2EE: OFF (Current APK)'}
-              </button>
               <button
                 type="button"
                 className="secondary"
