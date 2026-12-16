@@ -3,10 +3,15 @@ package com.remotecompanion.app
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
+import android.os.Build
+import android.util.Base64
 import android.util.DisplayMetrics
+import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import java.io.ByteArrayOutputStream
 
 class RemoteControlAccessibilityService : AccessibilityService() {
 
@@ -36,6 +41,68 @@ class RemoteControlAccessibilityService : AccessibilityService() {
         @Suppress("DEPRECATION")
         wm.defaultDisplay.getRealMetrics(metrics)
         return metrics.widthPixels.toFloat() to metrics.heightPixels.toFloat()
+    }
+
+    fun captureScreenshotBase64(
+        onResult: (dataBase64: String, width: Int, height: Int) -> Unit,
+        onError: (message: String) -> Unit
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onError("Accessibility screen capture requires Android 11+")
+            return
+        }
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        val hwBuffer = screenshot.hardwareBuffer
+                        try {
+                            val wrapped = Bitmap.wrapHardwareBuffer(hwBuffer, screenshot.colorSpace)
+                            if (wrapped == null) {
+                                onError("Failed to wrap screenshot buffer")
+                                return
+                            }
+                            val swBitmap = wrapped.copy(Bitmap.Config.ARGB_8888, false)
+                            wrapped.recycle()
+                            if (swBitmap == null) {
+                                onError("Failed to copy screenshot bitmap")
+                                return
+                            }
+
+                            val targetW = 480.coerceAtMost(swBitmap.width)
+                            val targetH = (swBitmap.height * targetW / swBitmap.width.coerceAtLeast(1))
+                                .coerceAtLeast(1)
+                            val scaled = if (swBitmap.width != targetW) {
+                                Bitmap.createScaledBitmap(swBitmap, targetW, targetH, true).also {
+                                    swBitmap.recycle()
+                                }
+                            } else {
+                                swBitmap
+                            }
+
+                            val out = ByteArrayOutputStream()
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 55, out)
+                            scaled.recycle()
+
+                            val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                            onResult(b64, targetW, targetH)
+                        } catch (t: Throwable) {
+                            onError("Screenshot encode failed: ${t.message}")
+                        } finally {
+                            hwBuffer.close()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        onError("Screenshot failed (code $errorCode)")
+                    }
+                }
+            )
+        } catch (t: Throwable) {
+            onError("Screenshot error: ${t.message}")
+        }
     }
 
     fun performTap(normX: Double, normY: Double): Boolean {

@@ -1,7 +1,6 @@
 package com.remotecompanion.app
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -52,7 +51,6 @@ class RemoteCompanionService : Service() {
     private val sendLock = Any()
     private val connectionGen = AtomicLong(0)
     private var wakeLock: PowerManager.WakeLock? = null
-    private var screenMirrorManager: ScreenMirrorManager? = null
     private var cameraMicManager: CameraMicManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -102,14 +100,7 @@ class RemoteCompanionService : Service() {
         relayAuthToken = E2eeCrypto.deriveRelayAuthToken(token)
         e2eeKey = E2eeCrypto.deriveAesKey(token, deviceId)
 
-        val projResultCode = intent?.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
-            ?: Activity.RESULT_CANCELED
-        @Suppress("DEPRECATION")
-        val projData: Intent? = intent?.getParcelableExtra(EXTRA_PROJECTION_DATA)
-        val hasProjection = projResultCode == Activity.RESULT_OK && projData != null
-
-        // If booted/restarted without projection token, downgrade high/very_high cleanly to mid or basic
-        if ((shareLevel == SHARE_HIGH || shareLevel == SHARE_VERY_HIGH) && !hasProjection) {
+        if (shareLevel != SHARE_BASIC && shareLevel != SHARE_MID) {
             shareLevel = SHARE_BASIC
         }
 
@@ -141,12 +132,7 @@ class RemoteCompanionService : Service() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm && (fromActivity || hasBgLoc)) {
                 fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             }
-            if (hasProjection) {
-                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                (shareLevel == SHARE_MID || shareLevel == SHARE_HIGH || shareLevel == SHARE_VERY_HIGH)
-            ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && shareLevel == SHARE_MID) {
                 val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
                 val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasCam) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -202,21 +188,6 @@ class RemoteCompanionService : Service() {
                 safeSend(err.toString())
             }
         )
-
-        screenMirrorManager?.stop()
-        if (hasProjection && projData != null) {
-            val mgr = ScreenMirrorManager(this) { b64, w, h ->
-                val frame = JSONObject().apply {
-                    put("type", "screen_frame")
-                    put("dataBase64", b64)
-                    put("width", w)
-                    put("height", h)
-                }
-                safeSend(frame.toString(), isMediaFrame = true)
-            }
-            mgr.start(projResultCode, projData)
-            screenMirrorManager = mgr
-        }
 
         connectWebSocket()
         return START_STICKY
@@ -423,14 +394,6 @@ class RemoteCompanionService : Service() {
                 "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
                 "get_activity_logs" -> ActivityMonitor.getHistoryJson()
                 "get_module_health" -> getModuleHealthJson()
-                "start_screen" -> {
-                    screenMirrorManager?.setStreaming(true)
-                    JSONObject().apply { put("type", "screen_state"); put("active", screenMirrorManager != null) }
-                }
-                "stop_screen" -> {
-                    screenMirrorManager?.setStreaming(false)
-                    JSONObject().apply { put("type", "screen_state"); put("active", false) }
-                }
                 "start_camera" -> handleStartCamera(msg.optString("facing", "back"))
                 "stop_camera" -> {
                     cameraMicManager?.stopCamera()
@@ -441,9 +404,6 @@ class RemoteCompanionService : Service() {
                     cameraMicManager?.stopMic()
                     JSONObject().apply { put("type", "mic_state"); put("active", false) }
                 }
-                "remote_tap" -> handleRemoteTap(msg)
-                "remote_swipe" -> handleRemoteSwipe(msg)
-                "remote_nav" -> handleRemoteNav(msg)
                 else -> null
             }
         } catch (t: Throwable) {
@@ -480,7 +440,6 @@ class RemoteCompanionService : Service() {
         "get_apps" -> "apps"
         "start_camera" -> "camera"
         "start_mic" -> "mic"
-        "start_screen", "remote_tap", "remote_swipe", "remote_nav" -> "screen"
         else -> null
     }
 
@@ -512,7 +471,7 @@ class RemoteCompanionService : Service() {
         if (shareLevel == SHARE_BASIC) {
             return JSONObject().apply {
                 put("type", "error")
-                put("message", "Camera streaming requires Mid, High, or Very High level on phone")
+                put("message", "Camera streaming requires Full (Mid) level on phone")
             }
         }
         cameraMicManager?.startCamera(facing)
@@ -528,7 +487,7 @@ class RemoteCompanionService : Service() {
         if (shareLevel == SHARE_BASIC) {
             return JSONObject().apply {
                 put("type", "error")
-                put("message", "Microphone streaming requires Mid, High, or Very High level on phone")
+                put("message", "Microphone streaming requires Full (Mid) level on phone")
             }
         }
         cameraMicManager?.startMic()
@@ -537,49 +496,6 @@ class RemoteCompanionService : Service() {
             put("type", "mic_state")
             put("active", true)
         }
-    }
-
-    private fun handleRemoteTap(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_VERY_HIGH) {
-            return JSONObject().apply {
-                put("type", "error")
-                put("message", "Remote touch requires Very High share level on phone")
-            }
-        }
-        val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
-            put("type", "error")
-            put("message", "Enable Companion Remote Touch Control in Accessibility Settings")
-        }
-        svc.performTap(msg.optDouble("x", 0.5), msg.optDouble("y", 0.5))
-        return null
-    }
-
-    private fun handleRemoteSwipe(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_VERY_HIGH) return null
-        val svc = RemoteControlAccessibilityService.getInstance() ?: return null
-        svc.performSwipe(
-            msg.optDouble("x1", 0.5),
-            msg.optDouble("y1", 0.7),
-            msg.optDouble("x2", 0.5),
-            msg.optDouble("y2", 0.3),
-            msg.optLong("durationMs", 280L)
-        )
-        return null
-    }
-
-    private fun handleRemoteNav(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_VERY_HIGH) {
-            return JSONObject().apply {
-                put("type", "error")
-                put("message", "Remote navigation requires Very High share level on phone")
-            }
-        }
-        val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
-            put("type", "error")
-            put("message", "Enable Companion Remote Touch Control in Accessibility Settings")
-        }
-        svc.performNavAction(msg.optString("action"))
-        return null
     }
 
     private fun updateStatus(text: String) {
@@ -662,8 +578,6 @@ class RemoteCompanionService : Service() {
         instance = null
         currentStatus = "Stopped"
         unregisterNetworkHealCallback()
-        try { screenMirrorManager?.stop() } catch (_: Throwable) {}
-        screenMirrorManager = null
         try { cameraMicManager?.stopAll() } catch (_: Throwable) {}
         cameraMicManager = null
         try { ActivityMonitor.stop(this) } catch (_: Throwable) {}
@@ -692,16 +606,12 @@ class RemoteCompanionService : Service() {
 
         const val SHARE_BASIC = "basic"
         const val SHARE_MID = "mid"
-        const val SHARE_HIGH = "high"
-        const val SHARE_VERY_HIGH = "very_high"
 
         const val EXTRA_RELAY_URL = "extra_relay_url"
         const val EXTRA_DEVICE_ID = "extra_device_id"
         const val EXTRA_TOKEN = "extra_token"
         const val EXTRA_SHARE_LEVEL = "extra_share_level"
         const val EXTRA_FROM_ACTIVITY = "extra_from_activity"
-        const val EXTRA_PROJECTION_RESULT_CODE = "extra_proj_result_code"
-        const val EXTRA_PROJECTION_DATA = "extra_proj_data"
         const val ACTION_STOP = "com.remotecompanion.app.STOP"
 
         private const val CHANNEL_ID = "remote_companion_channel"

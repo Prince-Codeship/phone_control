@@ -9,7 +9,6 @@ import {
   Image as ImageIcon,
   MapPin,
   MessageSquare,
-  Monitor,
   MoreHorizontal,
   Phone,
   Smartphone,
@@ -120,7 +119,6 @@ export default function Sidebar({
         {navButton('tools', 'Device status & tools', <BatteryCharging size={17} />)}
 
         <div className="nav-section">Remote Control</div>
-        {navButton('screen', 'Screen & Touch', <Monitor size={17} />)}
         {navButton('camera', 'Camera & Mic', <Camera size={17} />)}
         {navButton('smooth-video', 'Smooth Video', <Film size={17} />)}
 
@@ -135,7 +133,7 @@ export default function Sidebar({
 
       <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
         {navButton('terminal', 'Activity', <Terminal size={19} />, undefined, 'mobile-nav-item')}
-        {navButton('screen', 'Screen', <Monitor size={19} />, undefined, 'mobile-nav-item')}
+        {navButton('camera', 'Camera', <Camera size={19} />, undefined, 'mobile-nav-item')}
         {navButton('gallery', 'Gallery', <ImageIcon size={19} />, mediaItems.length, 'mobile-nav-item')}
         {navButton('sms', 'Messages', <MessageSquare size={19} />, messages.length, 'mobile-nav-item')}
         <button

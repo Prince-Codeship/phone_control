@@ -1,6 +1,5 @@
 export type Tab =
   | 'terminal'
-  | 'screen'
   | 'camera'
   | 'smooth-video'
   | 'gallery'

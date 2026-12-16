@@ -1,11 +1,9 @@
 package com.remotecompanion.app
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -30,11 +28,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var relayUrlInput: EditText
     private lateinit var deviceIdInput: EditText
     private lateinit var tokenInput: EditText
-
-    private var pendingShareLevel = RemoteCompanionService.SHARE_BASIC
-    private var pendingUrl = ""
-    private var pendingId = ""
-    private var pendingToken = ""
     private var isUnlocked = false
 
     private val permissionLauncher = registerForActivityResult(
@@ -47,23 +40,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Denied: $denied", Toast.LENGTH_LONG).show()
         }
         updatePermissionSummary()
-    }
-
-    private val screenCaptureLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            launchCompanionService(
-                pendingUrl,
-                pendingId,
-                pendingToken,
-                pendingShareLevel,
-                result.resultCode,
-                result.data
-            )
-        } else {
-            Toast.makeText(this, "Screen capture cancelled", Toast.LENGTH_SHORT).show()
-        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -172,27 +148,19 @@ class MainActivity : AppCompatActivity() {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
-
-        findViewById<Button>(R.id.accessibilityButton).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
     }
 
     private fun showShareLevelDialog(url: String, id: String, tok: String) {
         val options = arrayOf(
             "Basic — Files, Gallery, Notifs, Calls, SMS, Location, Status",
-            "Mid — Basic + Live Camera & Microphone",
-            "High — Mid + Live Screen Mirroring",
-            "Very High — High + Remote Touch & Navigation Control"
+            "Full — Basic + Live Camera & Microphone"
         )
         AlertDialog.Builder(this)
             .setTitle("Select Share Level")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_BASIC, null, null)
+                    0 -> launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_BASIC)
                     1 -> startMidCameraMic(url, id, tok)
-                    2 -> startScreenLevel(url, id, tok, RemoteCompanionService.SHARE_HIGH)
-                    3 -> startScreenLevel(url, id, tok, RemoteCompanionService.SHARE_VERY_HIGH)
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -206,49 +174,14 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Tap '1. Grant All Standard Permissions' for Camera & Mic first", Toast.LENGTH_LONG).show()
             return
         }
-        launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_MID, null, null)
-    }
-
-    private fun startScreenLevel(url: String, id: String, tok: String, targetLevel: String) {
-        val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!hasCam || !hasMic) {
-            Toast.makeText(this, "Tap '1. Grant All Standard Permissions' for Camera & Mic first", Toast.LENGTH_LONG).show()
-            return
-        }
-        if (targetLevel == RemoteCompanionService.SHARE_VERY_HIGH && !RemoteControlAccessibilityService.isRunning()) {
-            AlertDialog.Builder(this)
-                .setTitle("Remote Touch Needed for Very High")
-                .setMessage("Enable 'Companion Remote Touch Control' in Accessibility Settings first (on Android 13+, allow restricted settings in App Info if greyed out).")
-                .setPositiveButton("Open Accessibility") { _, _ ->
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                }
-                .setNeutralButton("Continue as High (View Only)") { _, _ ->
-                    requestScreenCapture(url, id, tok, RemoteCompanionService.SHARE_HIGH)
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-            return
-        }
-        requestScreenCapture(url, id, tok, targetLevel)
-    }
-
-    private fun requestScreenCapture(url: String, id: String, tok: String, level: String) {
-        pendingUrl = url
-        pendingId = id
-        pendingToken = tok
-        pendingShareLevel = level
-        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+        launchCompanionService(url, id, tok, RemoteCompanionService.SHARE_MID)
     }
 
     private fun launchCompanionService(
         url: String,
         id: String,
         tok: String,
-        level: String,
-        projCode: Int?,
-        projData: Intent?
+        level: String
     ) {
         val intent = Intent(this, RemoteCompanionService::class.java).apply {
             putExtra(RemoteCompanionService.EXTRA_RELAY_URL, url)
@@ -256,10 +189,6 @@ class MainActivity : AppCompatActivity() {
             putExtra(RemoteCompanionService.EXTRA_TOKEN, tok)
             putExtra(RemoteCompanionService.EXTRA_SHARE_LEVEL, level)
             putExtra(RemoteCompanionService.EXTRA_FROM_ACTIVITY, true)
-            if (projCode != null && projData != null) {
-                putExtra(RemoteCompanionService.EXTRA_PROJECTION_RESULT_CODE, projCode)
-                putExtra(RemoteCompanionService.EXTRA_PROJECTION_DATA, projData)
-            }
         }
         ContextCompat.startForegroundService(this, intent)
         statusText.text = "Status: Starting ($level)..."
@@ -281,11 +210,10 @@ class MainActivity : AppCompatActivity() {
             ?.contains(packageName) == true
         val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val touchOk = RemoteControlAccessibilityService.isRunning()
 
         permSummaryText.text =
             "Loc:${flag(locOk)} Calls:${flag(callOk)} SMS:${flag(smsOk)} Contacts:${flag(contactsOk)}\n" +
-            "Files:${flag(filesOk)} Notif:${flag(notifOk)} Touch:${flag(touchOk)} Cam:${flag(camOk)} Mic:${flag(micOk)}"
+            "Files:${flag(filesOk)} Notif:${flag(notifOk)} Cam:${flag(camOk)} Mic:${flag(micOk)}"
     }
 
     private fun promptAppPin(rootView: View) {

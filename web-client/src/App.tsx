@@ -20,7 +20,6 @@ import type { GalleryFilter, Tab } from './components/tabs/Tab';
 import ActivityTab from './components/tabs/ActivityTab';
 import CameraTab from './components/tabs/CameraTab';
 import SmoothVideoTab from './components/tabs/SmoothVideoTab';
-import ScreenTab from './components/tabs/ScreenTab';
 import GalleryTab from './components/tabs/GalleryTab';
 import StorageTab from './components/tabs/StorageTab';
 import NotificationsTab from './components/tabs/NotificationsTab';
@@ -123,17 +122,6 @@ export default function App() {
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>('terminal');
   const activeTabRef = useRef<Tab>(activeTab);
-
-  // Screen mirroring state
-  const [screenFrame, setScreenFrame] = useState<string | null>(null);
-  const [screenStreaming, setScreenStreaming] = useState(true);
-  const [interactMode, setInteractMode] = useState(true);
-  const [screenFps, setScreenFps] = useState(0);
-  const [tapRipple, setTapRipple] = useState<{ xPct: number; yPct: number; id: number } | null>(
-    null
-  );
-  const frameCountRef = useRef(0);
-  const dragStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   // Camera & Mic state
   const [cameraActive, setCameraActive] = useState(false);
@@ -453,7 +441,6 @@ export default function App() {
     wsRef.current = null;
     setRelayConnected(false);
     setDeviceOnline(false);
-    setScreenFrame(null);
     setShowSettings(true);
   }, []);
 
@@ -578,7 +565,6 @@ export default function App() {
               sendEncrypted(ws, { type: 'get_device_info', requestId: createRequestId() });
             } else {
               setDeviceInfo(null);
-              setScreenFrame(null);
             }
             break;
           case 'device_info':
@@ -725,14 +711,6 @@ export default function App() {
             setInfoMsg('URL opened on phone');
             setOpenUrlInput('');
             break;
-          case 'screen_frame':
-            setScreenFrame(msg.dataBase64);
-            setScreenStreaming(true);
-            frameCountRef.current += 1;
-            break;
-          case 'screen_state':
-            setScreenStreaming(msg.active);
-            break;
           case 'camera_frame':
             {
               const receivedAt = performance.now();
@@ -877,14 +855,6 @@ export default function App() {
   }, [relayConnected, deviceOnline]);
 
   useEffect(() => {
-    const fpsTimer = setInterval(() => {
-      setScreenFps(frameCountRef.current);
-      frameCountRef.current = 0;
-    }, 1000);
-    return () => clearInterval(fpsTimer);
-  }, []);
-
-  useEffect(() => {
     if (!relayConnected || !deviceOnline || activeTab !== 'location' || !liveLocation) {
       return;
     }
@@ -917,44 +887,6 @@ export default function App() {
       dataBase64: btoa(binary),
     });
     e.target.value = '';
-  };
-
-  const handleScreenMouseDown = (e: React.MouseEvent<HTMLImageElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    dragStartRef.current = {
-      x: (e.clientX - rect.left) / rect.width,
-      y: (e.clientY - rect.top) / rect.height,
-      time: Date.now(),
-    };
-  };
-
-  const handleScreenMouseUp = (e: React.MouseEvent<HTMLImageElement>) => {
-    const start = dragStartRef.current;
-    dragStartRef.current = null;
-    if (!start) return;
-    if (!interactMode || deviceInfo?.shareLevel !== 'very_high') {
-      return;
-    }
-
-    const rect = e.currentTarget.getBoundingClientRect();
-    const endX = (e.clientX - rect.left) / rect.width;
-    const endY = (e.clientY - rect.top) / rect.height;
-    const dist = Math.hypot(endX - start.x, endY - start.y);
-
-    if (dist < 0.025) {
-      setTapRipple({ xPct: endX * 100, yPct: endY * 100, id: Date.now() });
-      setTimeout(() => setTapRipple(null), 350);
-      sendCmd({ type: 'remote_tap', x: endX, y: endY });
-    } else {
-      sendCmd({
-        type: 'remote_swipe',
-        x1: start.x,
-        y1: start.y,
-        x2: endX,
-        y2: endY,
-        durationMs: Math.max(120, Math.min(800, Date.now() - start.time)),
-      });
-    }
   };
 
   const breadcrumbs = useMemo(() => {
@@ -1036,8 +968,6 @@ export default function App() {
   );
 
   const canCameraMic = deviceInfo ? deviceInfo.shareLevel !== 'basic' : false;
-  const canScreen = deviceInfo?.shareLevel === 'high' || deviceInfo?.shareLevel === 'very_high';
-  const canTouch = deviceInfo?.shareLevel === 'very_high';
   const immersiveTab = activeTab === 'camera' || activeTab === 'smooth-video' || activeTab === 'location';
 
   const renderActiveTab = () => {
@@ -1079,23 +1009,6 @@ export default function App() {
             sendCmd={sendCmd}
             canCameraMic={canCameraMic}
             framesRef={cameraFrameBufferRef}
-          />
-        );
-      case 'screen':
-        return (
-          <ScreenTab
-            deviceInfo={deviceInfo}
-            screenFrame={screenFrame}
-            screenFps={screenFps}
-            sendCmd={sendCmd}
-            canScreen={Boolean(canScreen)}
-            screenStreaming={screenStreaming}
-            canTouch={Boolean(canTouch)}
-            interactMode={interactMode}
-            setInteractMode={setInteractMode}
-            tapRipple={tapRipple}
-            handleScreenMouseDown={handleScreenMouseDown}
-            handleScreenMouseUp={handleScreenMouseUp}
           />
         );
       case 'gallery':
