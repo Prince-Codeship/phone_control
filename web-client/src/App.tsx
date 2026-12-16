@@ -105,13 +105,13 @@ export default function App() {
     () => localStorage.getItem('mrc_relay') || 'wss://phone-control-fn58.onrender.com'
   );
   const [deviceId, setDeviceId] = useState(
-    () => localStorage.getItem('mrc_deviceId') || 'my-phone'
+    () => localStorage.getItem('mrc_deviceId') || 'phone-1hr7z5fbrv0w'
   );
   const [token, setToken] = useState(
-    () => localStorage.getItem('mrc_token') || '24273114'
+    () => localStorage.getItem('mrc_token') || 'd8xTxJbjn4R7KffyUeaX0ev1NvMyheyK'
   );
 
-  const initialId = localStorage.getItem('mrc_deviceId') || 'my-phone';
+  const initialId = localStorage.getItem('mrc_deviceId') || 'phone-1hr7z5fbrv0w';
   const initialCache = useMemo(() => readCache(initialId), [initialId]);
 
   const [relayConnected, setRelayConnected] = useState(false);
