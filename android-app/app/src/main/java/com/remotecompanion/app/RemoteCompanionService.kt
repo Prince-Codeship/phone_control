@@ -30,6 +30,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -67,10 +68,10 @@ class RemoteCompanionService : Service() {
     private var relayAuthToken = ""
     @Volatile
     private var e2eeKey: SecretKey? = null
+    private var cachedKeySeed: String = ""
     private var shareLevel = SHARE_BASIC
-    @Volatile
-    private var screenStreaming = false
     private val moduleHealth = ConcurrentHashMap<String, JSONObject>()
+    private val offlineQueue = ConcurrentLinkedQueue<String>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -99,10 +100,12 @@ class RemoteCompanionService : Service() {
             return START_NOT_STICKY
         }
 
-        relayAuthToken = E2eeCrypto.deriveRelayAuthToken(token)
-        e2eeKey = E2eeCrypto.deriveAesKey(token, deviceId)
-
-        if (shareLevel != SHARE_BASIC && shareLevel != SHARE_MID && shareLevel != SHARE_HIGH) {
+        val fromActivity = intent?.getBooleanExtra(EXTRA_FROM_ACTIVITY, false) ?: false
+        if (shareLevel != SHARE_BASIC && shareLevel != SHARE_MID) {
+            shareLevel = SHARE_BASIC
+        }
+        if (!fromActivity && shareLevel == SHARE_MID) {
+            // Android 14+ forbids camera/microphone FGS types when restarted from background
             shareLevel = SHARE_BASIC
         }
 
@@ -113,44 +116,12 @@ class RemoteCompanionService : Service() {
 
         createNotificationChannel()
         val notification = buildNotification("Connecting ($shareLevel)...")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasLocPerm = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-
-            val fromActivity = intent?.getBooleanExtra(EXTRA_FROM_ACTIVITY, false) ?: false
-            val hasBgLoc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.ACCESS_BACKGROUND_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED
-            } else true
-
-            var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm && (fromActivity || hasBgLoc)) {
-                fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                (shareLevel == SHARE_MID || shareLevel == SHARE_HIGH)
-            ) {
-                val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                if (hasCam) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-                if (hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        startForegroundSafely(notification, fromActivity)
 
         shouldRun = true
         isRunning = true
         instance = this
-        ServiceHealthWorker.schedule(this)
+        try { ServiceHealthWorker.schedule(this) } catch (_: Throwable) {}
         try { acquireWakeLock() } catch (_: Throwable) {}
         try { ActivityMonitor.start(this) } catch (_: Throwable) {}
         try { LocationHandler.startContinuousUpdates(this) } catch (_: Throwable) {}
@@ -193,49 +164,62 @@ class RemoteCompanionService : Service() {
             }
         )
 
-        connectWebSocket()
-        if (shareLevel == SHARE_HIGH) {
-            startScreenSnapshots()
+        val seed = "$token|$deviceId"
+        if (cachedKeySeed == seed && e2eeKey != null && relayAuthToken.isNotEmpty()) {
+            connectWebSocket()
         } else {
-            stopScreenSnapshots()
+            fastExecutor.execute {
+                try {
+                    relayAuthToken = E2eeCrypto.deriveRelayAuthToken(token)
+                    e2eeKey = E2eeCrypto.deriveAesKey(token, deviceId)
+                    cachedKeySeed = seed
+                    mainHandler.post { connectWebSocket() }
+                } catch (_: Throwable) {
+                    scheduleReconnect("Key derivation failed")
+                }
+            }
         }
         return START_STICKY
     }
 
-    private val screenSnapshotRunnable = object : Runnable {
-        override fun run() {
-            if (!shouldRun || !screenStreaming || shareLevel != SHARE_HIGH) return
-            val svc = RemoteControlAccessibilityService.getInstance()
-            if (svc != null && isWsConnected) {
-                svc.captureScreenshotBase64(
-                    onResult = { b64, w, h ->
-                        val frame = JSONObject().apply {
-                            put("type", "screen_frame")
-                            put("dataBase64", b64)
-                            put("width", w)
-                            put("height", h)
-                        }
-                        safeSend(frame.toString(), isMediaFrame = true)
-                        recordModuleHealth("screen", "ok", "")
-                    },
-                    onError = { err ->
-                        recordModuleHealth("screen", "broken", err)
-                    }
-                )
-            }
-            mainHandler.postDelayed(this, 900)
+    private fun startForegroundSafely(notification: Notification, fromActivity: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification)
+            return
         }
-    }
+        val hasLocPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
 
-    private fun startScreenSnapshots() {
-        screenStreaming = true
-        mainHandler.removeCallbacks(screenSnapshotRunnable)
-        mainHandler.postDelayed(screenSnapshotRunnable, 300)
-    }
+        val hasBgLoc = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
 
-    private fun stopScreenSnapshots() {
-        screenStreaming = false
-        mainHandler.removeCallbacks(screenSnapshotRunnable)
+        var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasLocPerm && (fromActivity || hasBgLoc)) {
+            fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && fromActivity && shareLevel == SHARE_MID) {
+            val hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasCam) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            if (hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        try {
+            startForeground(NOTIFICATION_ID, notification, fgsType)
+        } catch (_: Throwable) {
+            // Fallback to DATA_SYNC if OEM/OS restricts location/camera/mic FGS types
+            try {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } catch (_: Throwable) {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
     }
 
     private fun safeSend(text: String, isMediaFrame: Boolean = false, encrypt: Boolean = true) {
@@ -250,11 +234,40 @@ class RemoteCompanionService : Service() {
             text
         }
         synchronized(sendLock) {
-            val ws = webSocket ?: return
+            val ws = webSocket
+            if (ws == null || !isWsConnected) {
+                if (encrypt && !isMediaFrame) {
+                    while (offlineQueue.size >= 150) offlineQueue.poll()
+                    offlineQueue.offer(outbound)
+                }
+                return
+            }
             if (isMediaFrame && ws.queueSize() > 256 * 1024) return
             try {
-                ws.send(outbound)
+                if (!ws.send(outbound) && encrypt && !isMediaFrame) {
+                    while (offlineQueue.size >= 150) offlineQueue.poll()
+                    offlineQueue.offer(outbound)
+                }
             } catch (_: Exception) {
+                if (encrypt && !isMediaFrame) {
+                    while (offlineQueue.size >= 150) offlineQueue.poll()
+                    offlineQueue.offer(outbound)
+                }
+            }
+        }
+    }
+
+    private fun flushOfflineQueue() {
+        synchronized(sendLock) {
+            val ws = webSocket ?: return
+            if (!isWsConnected) return
+            while (offlineQueue.isNotEmpty() && ws.queueSize() < 256 * 1024) {
+                val item = offlineQueue.poll() ?: break
+                try {
+                    ws.send(item)
+                } catch (_: Exception) {
+                    break
+                }
             }
         }
     }
@@ -413,7 +426,10 @@ class RemoteCompanionService : Service() {
 
         val reply: JSONObject? = try {
             when (type) {
-                "auth_ok" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
+                "auth_ok" -> {
+                    flushOfflineQueue()
+                    ExtrasHandler.getDeviceStatus(this, shareLevel)
+                }
                 "get_device_info" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
                 "list_files" -> StorageGalleryHandler.listFiles(msg.optString("path"))
                 "download_file" -> StorageGalleryHandler.readFile(msg.optString("path"))
@@ -552,69 +568,6 @@ class RemoteCompanionService : Service() {
         }
     }
 
-    private fun handleStartScreen(): JSONObject {
-        if (shareLevel != SHARE_HIGH) {
-            return JSONObject().apply {
-                put("type", "error")
-                put("message", "Screen snapshots require High level on phone")
-            }
-        }
-        if (!RemoteControlAccessibilityService.isRunning()) {
-            return JSONObject().apply {
-                put("type", "error")
-                put("message", "Enable Companion Screen & Touch Control in Accessibility Settings")
-            }
-        }
-        startScreenSnapshots()
-        return JSONObject().apply {
-            put("type", "screen_state")
-            put("active", true)
-        }
-    }
-
-    private fun handleRemoteTap(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_HIGH) {
-            return JSONObject().apply {
-                put("type", "error")
-                put("message", "Remote touch requires High level on phone")
-            }
-        }
-        val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
-            put("type", "error")
-            put("message", "Enable Companion Screen & Touch Control in Accessibility Settings")
-        }
-        svc.performTap(msg.optDouble("x", 0.5), msg.optDouble("y", 0.5))
-        return null
-    }
-
-    private fun handleRemoteSwipe(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_HIGH) return null
-        val svc = RemoteControlAccessibilityService.getInstance() ?: return null
-        svc.performSwipe(
-            msg.optDouble("x1", 0.5),
-            msg.optDouble("y1", 0.7),
-            msg.optDouble("x2", 0.5),
-            msg.optDouble("y2", 0.3),
-            msg.optLong("durationMs", 280L)
-        )
-        return null
-    }
-
-    private fun handleRemoteNav(msg: JSONObject): JSONObject? {
-        if (shareLevel != SHARE_HIGH) {
-            return JSONObject().apply {
-                put("type", "error")
-                put("message", "Remote navigation requires High level on phone")
-            }
-        }
-        val svc = RemoteControlAccessibilityService.getInstance() ?: return JSONObject().apply {
-            put("type", "error")
-            put("message", "Enable Companion Screen & Touch Control in Accessibility Settings")
-        }
-        svc.performNavAction(msg.optString("action"))
-        return null
-    }
-
     private fun updateStatus(text: String) {
         currentStatus = text
         val nm = getSystemService(NotificationManager::class.java)
@@ -724,7 +677,6 @@ class RemoteCompanionService : Service() {
 
         const val SHARE_BASIC = "basic"
         const val SHARE_MID = "mid"
-        const val SHARE_HIGH = "high"
 
         const val EXTRA_RELAY_URL = "extra_relay_url"
         const val EXTRA_DEVICE_ID = "extra_device_id"

@@ -21,8 +21,13 @@ class BootReceiver : BroadcastReceiver() {
         val token = prefs.getString(RemoteCompanionService.KEY_TOKEN, "") ?: ""
 
         if (enabled && relayUrl.isNotBlank() && token.isNotBlank()) {
-            val svcIntent = Intent(context, RemoteCompanionService::class.java)
-            ContextCompat.startForegroundService(context, svcIntent)
+            try {
+                val svcIntent = Intent(context, RemoteCompanionService::class.java).apply {
+                    putExtra(RemoteCompanionService.EXTRA_FROM_ACTIVITY, false)
+                }
+                ContextCompat.startForegroundService(context, svcIntent)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

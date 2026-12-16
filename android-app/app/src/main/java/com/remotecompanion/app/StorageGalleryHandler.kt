@@ -17,7 +17,7 @@ import java.io.File
 
 object StorageGalleryHandler {
 
-    private const val MAX_TRANSFER_BYTES = 20 * 1024 * 1024 // 20 MB
+    private const val MAX_TRANSFER_BYTES = 8 * 1024 * 1024 // 8 MB safe limit for Base64 + E2EE RAM budget
 
     fun listFiles(requestedPath: String?): JSONObject {
         val baseDir = Environment.getExternalStorageDirectory()
@@ -69,17 +69,21 @@ object StorageGalleryHandler {
             }
         }
 
-        val bytes = file.readBytes()
-        val ext = file.extension.lowercase()
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-            ?: "application/octet-stream"
+        return try {
+            val bytes = file.readBytes()
+            val ext = file.extension.lowercase()
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: "application/octet-stream"
 
-        return JSONObject().apply {
-            put("type", "file_data")
-            put("path", file.absolutePath)
-            put("name", file.name)
-            put("mimeType", mime)
-            put("dataBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            JSONObject().apply {
+                put("type", "file_data")
+                put("path", file.absolutePath)
+                put("name", file.name)
+                put("mimeType", mime)
+                put("dataBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }
+        } catch (_: OutOfMemoryError) {
+            error("File too large for available memory")
         }
     }
 

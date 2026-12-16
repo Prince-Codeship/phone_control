@@ -64,7 +64,6 @@ object ExtrasHandler {
             put("storageTotalBytes", totalBytes)
             put("storageFreeBytes", freeBytes)
             put("shareLevel", shareLevel)
-            put("accessibilityEnabled", RemoteControlAccessibilityService.isRunning())
             put("isRinging", activeRingtone?.isPlaying == true)
         }
     }

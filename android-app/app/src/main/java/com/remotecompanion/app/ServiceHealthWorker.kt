@@ -2,6 +2,7 @@ package com.remotecompanion.app
 
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -25,8 +26,16 @@ class ServiceHealthWorker(
         val token = prefs.getString(RemoteCompanionService.KEY_TOKEN, "") ?: ""
 
         if (enabled && relayUrl.isNotBlank() && token.isNotBlank() && !RemoteCompanionService.isRunning) {
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val batteryExempt = pm?.isIgnoringBatteryOptimizations(applicationContext.packageName) == true
+            if (!batteryExempt) {
+                // On Android 12+, starting an FGS from a background worker without battery exemption throws ForegroundServiceStartNotAllowedException
+                return Result.success()
+            }
             try {
-                val intent = Intent(applicationContext, RemoteCompanionService::class.java)
+                val intent = Intent(applicationContext, RemoteCompanionService::class.java).apply {
+                    putExtra(RemoteCompanionService.EXTRA_FROM_ACTIVITY, false)
+                }
                 ContextCompat.startForegroundService(applicationContext, intent)
             } catch (_: Throwable) {
                 return Result.retry()
