@@ -72,6 +72,7 @@ interface SessionCache {
   installedApps?: InstalledApp[];
   files?: FileEntry[];
   currentPath?: string;
+  mediaItems?: MediaItem[];
   moduleHealth?: Record<string, ModuleHealthEntry>;
 }
 
@@ -121,8 +122,18 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<Tab>('terminal');
+  const [activeTab, setActiveTab] = useState<Tab>(
+    () => (sessionStorage.getItem('mrc_active_tab') as Tab | null) || 'terminal'
+  );
   const activeTabRef = useRef<Tab>(activeTab);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('mrc_active_tab', activeTab);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, [activeTab]);
 
   // Camera & Mic state
   const [screenFrame, setScreenFrame] = useState<string | null>(null);
@@ -180,7 +191,7 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Gallery state
-  const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
+  const [mediaItems, setMediaItems] = useState<MediaItem[]>(initialCache.mediaItems ?? []);
   const [galleryLimit, setGalleryLimit] = useState(200);
   const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>('all');
   const [gallerySearch, setGallerySearch] = useState('');
@@ -443,6 +454,11 @@ export default function App() {
 
   const disconnect = useCallback(() => {
     wantConnectedRef.current = false;
+    try {
+      sessionStorage.removeItem('mrc_session_connected');
+    } catch {
+      // Ignore storage restrictions
+    }
     if (reconnectTimerRef.current !== null) {
       clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
@@ -463,6 +479,11 @@ export default function App() {
       }
       wsRef.current?.close();
       wantConnectedRef.current = true;
+      try {
+        sessionStorage.setItem('mrc_session_connected', 'true');
+      } catch {
+        // Ignore storage restrictions
+      }
       setErrorMsg(null);
 
       const trimmedRelayUrl = relayUrl.trim();
@@ -605,24 +626,39 @@ export default function App() {
           case 'upload_ack':
             if (msg.ok) refreshFiles(currentPath);
             break;
-          case 'gallery_list':
-            setMediaItems(msg.items);
+          case 'gallery_list': {
+            let mergedForQueue: MediaItem[] = msg.items;
+            setMediaItems((prev) => {
+              const thumbMap = new Map(
+                prev.filter((m) => m.thumbBase64).map((m) => [m.id, m.thumbBase64])
+              );
+              const merged = msg.items.map((item) => ({
+                ...item,
+                thumbBase64: item.thumbBase64 ?? thumbMap.get(item.id),
+              }));
+              mergedForQueue = merged;
+              writeCache(deviceId.trim(), { mediaItems: merged.slice(0, 40) });
+              return merged;
+            });
             setLoadingGallery(false);
-            thumbQueueRef.current = msg.items
+            thumbQueueRef.current = mergedForQueue
               .filter((item) => !item.thumbBase64)
               .slice(0, 60)
               .map((item) => item.id);
             thumbInFlightRef.current = 0;
             pumpThumbQueue(ws);
             break;
+          }
           case 'media_data':
             if (msg.kind === 'thumb') {
               thumbInFlightRef.current = Math.max(0, thumbInFlightRef.current - 1);
-              setMediaItems((prev) =>
-                prev.map((m) =>
+              setMediaItems((prev) => {
+                const next = prev.map((m) =>
                   m.id === msg.id ? { ...m, thumbBase64: msg.dataBase64 } : m
-                )
-              );
+                );
+                writeCache(deviceId.trim(), { mediaItems: next.slice(0, 40) });
+                return next;
+              });
               pumpThumbQueue(ws);
             } else {
               setPreviewMedia({
@@ -815,6 +851,11 @@ export default function App() {
         setDeviceOnline(false);
         if (ev.code === 4009 || ev.code === 4004) {
           wantConnectedRef.current = false;
+          try {
+            sessionStorage.removeItem('mrc_session_connected');
+          } catch {
+            // Ignore storage restrictions
+          }
           return;
         }
         if (wantConnectedRef.current && reconnectTimerRef.current === null) {
@@ -835,6 +876,24 @@ export default function App() {
     },
     [currentPath, deviceId, playPcmChunk, pumpThumbQueue, refreshFiles, relayUrl, sendEncrypted, token]
   );
+
+  // Restore active relay session automatically after browser refresh
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('mrc_session_connected') === 'true') {
+        void connect();
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+    return () => {
+      if (reconnectTimerRef.current !== null) {
+        clearTimeout(reconnectTimerRef.current);
+      }
+      wsRef.current?.close();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const fpsTimer = setInterval(() => {
