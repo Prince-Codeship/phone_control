@@ -10,14 +10,17 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.ImageReader
 import android.media.MediaRecorder
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Base64
 import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
 
 class CameraMicManager(
     private val context: Context,
@@ -40,6 +43,10 @@ class CameraMicManager(
     @Volatile
     var isMicActive = false
         private set
+
+    private var audioTrack: AudioTrack? = null
+    private var speakerSampleRate = 0
+    private val speakerExecutor = Executors.newSingleThreadExecutor()
 
     @SuppressLint("MissingPermission")
     fun startCamera(facing: String = "back") {
@@ -233,8 +240,76 @@ class CameraMicManager(
         audioRecord = null
     }
 
+    fun playSpeakerChunk(dataBase64: String, sampleRate: Int = 16000) {
+        if (dataBase64.isEmpty()) return
+        val safeRate = sampleRate.coerceIn(8000, 48000)
+        speakerExecutor.execute {
+            try {
+                val pcm = Base64.decode(dataBase64, Base64.DEFAULT)
+                if (pcm.isEmpty()) return@execute
+                var track = audioTrack
+                if (track == null || speakerSampleRate != safeRate || track.state != AudioTrack.STATE_INITIALIZED) {
+                    try {
+                        track?.stop()
+                        track?.release()
+                    } catch (_: Exception) {
+                    }
+                    val minBuf = AudioTrack.getMinBufferSize(
+                        safeRate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    ).coerceAtLeast(4096)
+                    track = AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(safeRate)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(minBuf * 2)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build()
+                    if (track.state != AudioTrack.STATE_INITIALIZED) {
+                        track.release()
+                        audioTrack = null
+                        onError("Phone speaker initialization failed")
+                        return@execute
+                    }
+                    track.play()
+                    audioTrack = track
+                    speakerSampleRate = safeRate
+                }
+                track.write(pcm, 0, pcm.size)
+            } catch (e: Exception) {
+                onError("Speaker playback error: ${e.message}")
+            }
+        }
+    }
+
+    fun stopSpeaker() {
+        speakerExecutor.execute {
+            try {
+                audioTrack?.pause()
+                audioTrack?.flush()
+                audioTrack?.stop()
+                audioTrack?.release()
+            } catch (_: Exception) {
+            }
+            audioTrack = null
+            speakerSampleRate = 0
+        }
+    }
+
     fun stopAll() {
         stopCamera()
         stopMic()
+        stopSpeaker()
     }
 }

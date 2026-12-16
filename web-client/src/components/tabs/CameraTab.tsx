@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Maximize2, Mic, MicOff, Minimize2, MoveDiagonal2, SwitchCamera } from 'lucide-react';
+import { Camera, Maximize2, Mic, MicOff, Minimize2, MoveDiagonal2, SwitchCamera, Volume2, VolumeX } from 'lucide-react';
 import type { DeviceInfo } from '../../types';
 
 interface Props {
@@ -11,6 +11,9 @@ interface Props {
   sendCmd: (payload: Record<string, unknown>) => void;
   canCameraMic: boolean;
   cameraFrame: string | null;
+  talkingToPhone: boolean;
+  onStartTalking: () => void;
+  onStopTalking: () => void;
 }
 
 interface ResizeStart {
@@ -31,6 +34,9 @@ export default function CameraTab({
   sendCmd,
   canCameraMic,
   cameraFrame,
+  talkingToPhone,
+  onStartTalking,
+  onStopTalking,
 }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const resizeStartRef = useRef<ResizeStart | null>(null);
@@ -107,6 +113,10 @@ export default function CameraTab({
             <span className="camera-mic-desktop">Mic: {micActive ? 'LIVE' : 'OFF'}</span>
             <span className="camera-mic-phone">Microphone: {micActive ? 'LIVE' : 'OFF'}</span>
           </span>
+          <span className={`pill ${talkingToPhone ? 'ok' : ''}`}>
+            <span className="dot" />
+            Speaker: {talkingToPhone ? 'LIVE' : 'OFF'}
+          </span>
         </div>
       </div>
 
@@ -143,6 +153,19 @@ export default function CameraTab({
               <Mic size={15} />
               <span className="camera-mic-desktop">Start Mic</span>
               <span className="camera-mic-phone">Start microphone</span>
+            </button>
+          )}
+          {talkingToPhone ? (
+            <button type="button" onClick={onStopTalking}>
+              <VolumeX size={15} />
+              <span className="camera-mic-desktop">Stop Talking</span>
+              <span className="camera-mic-phone">Stop talking</span>
+            </button>
+          ) : (
+            <button type="button" className="secondary" onClick={onStartTalking}>
+              <Volume2 size={15} />
+              <span className="camera-mic-desktop">Talk to Phone</span>
+              <span className="camera-mic-phone">Talk to phone</span>
             </button>
           )}
         </div>

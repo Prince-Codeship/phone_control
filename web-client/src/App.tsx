@@ -151,6 +151,11 @@ export default function App() {
   const cameraFrameBufferRef = useRef<BufferedCameraFrame[]>([]);
   const cameraFrameSequenceRef = useRef(0);
   const [micActive, setMicActive] = useState(false);
+  const [talkingToPhone, setTalkingToPhone] = useState(false);
+  const talkStreamRef = useRef<MediaStream | null>(null);
+  const talkCtxRef = useRef<AudioContext | null>(null);
+  const talkProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const talkSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const [smoothVideoDelaySeconds, setSmoothVideoDelaySeconds] = useState(10);
   const [smoothCameraBufferReady, setSmoothCameraBufferReady] = useState(false);
   const [smoothAudioSyncReady, setSmoothAudioSyncReady] = useState(false);
@@ -452,7 +457,111 @@ export default function App() {
     return () => window.clearInterval(playbackTimer);
   }, [activeTab, cameraActive, micActive, smoothCameraBufferReady, smoothVideoDelaySeconds, cancelDelayedAudio, playPcmChunk]);
 
+  const stopTalking = useCallback(() => {
+    try {
+      talkProcessorRef.current?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    try {
+      talkSourceRef.current?.disconnect();
+    } catch {
+      // Ignore disconnect errors
+    }
+    talkProcessorRef.current = null;
+    talkSourceRef.current = null;
+    if (talkStreamRef.current) {
+      talkStreamRef.current.getTracks().forEach((t) => t.stop());
+      talkStreamRef.current = null;
+    }
+    if (talkCtxRef.current) {
+      talkCtxRef.current.close().catch(() => {});
+      talkCtxRef.current = null;
+    }
+    setTalkingToPhone(false);
+    sendCmd({ type: 'stop_speaker' });
+  }, [sendCmd]);
+
+  const startTalking = useCallback(async () => {
+    if (talkStreamRef.current) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      const targetRate = 16000;
+      const ctx = new AudioContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const inputRate = ctx.sampleRate;
+      const ratio = inputRate / targetRate;
+      const pcmAcc: number[] = [];
+      const chunkSamples = 3200; // 200ms at 16kHz
+
+      processor.onaudioprocess = (event) => {
+        const input = event.inputBuffer.getChannelData(0);
+        if (ratio === 1) {
+          for (let i = 0; i < input.length; i++) {
+            const s = Math.max(-1, Math.min(1, input[i]));
+            pcmAcc.push(s < 0 ? s * 0x8000 : s * 0x7fff);
+          }
+        } else {
+          const outLen = Math.floor(input.length / ratio);
+          for (let i = 0; i < outLen; i++) {
+            const idx = Math.min(input.length - 1, Math.floor(i * ratio));
+            const s = Math.max(-1, Math.min(1, input[idx]));
+            pcmAcc.push(s < 0 ? s * 0x8000 : s * 0x7fff);
+          }
+        }
+
+        while (pcmAcc.length >= chunkSamples) {
+          const slice = pcmAcc.splice(0, chunkSamples);
+          const bytes = new Uint8Array(slice.length * 2);
+          const view = new DataView(bytes.buffer);
+          for (let i = 0; i < slice.length; i++) {
+            view.setInt16(i * 2, slice[i], true);
+          }
+          let binary = '';
+          for (let i = 0; i < bytes.length; i++) {
+            binary += String.fromCharCode(bytes[i]);
+          }
+          sendCmd({
+            type: 'speaker_chunk',
+            dataBase64: btoa(binary),
+            sampleRate: targetRate,
+          });
+        }
+      };
+
+      // Connect through a zero-gain node so ScriptProcessorNode fires without local echo
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(ctx.destination);
+
+      talkStreamRef.current = stream;
+      talkCtxRef.current = ctx;
+      talkProcessorRef.current = processor;
+      talkSourceRef.current = source;
+      setTalkingToPhone(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(`Could not access PC microphone: ${msg}`);
+      stopTalking();
+    }
+  }, [sendCmd, stopTalking]);
+
+  useEffect(() => () => stopTalking(), [stopTalking]);
+
   const disconnect = useCallback(() => {
+    stopTalking();
     wantConnectedRef.current = false;
     try {
       sessionStorage.removeItem('mrc_session_connected');
@@ -468,7 +577,7 @@ export default function App() {
     setRelayConnected(false);
     setDeviceOnline(false);
     setShowSettings(true);
-  }, []);
+  }, [stopTalking]);
 
   const connect = useCallback(
     async (e?: React.FormEvent) => {
@@ -1123,6 +1232,9 @@ export default function App() {
             sendCmd={sendCmd}
             canCameraMic={canCameraMic}
             cameraFrame={cameraFrame}
+            talkingToPhone={talkingToPhone}
+            onStartTalking={startTalking}
+            onStopTalking={stopTalking}
           />
         );
       case 'smooth-video':

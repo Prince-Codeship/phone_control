@@ -495,6 +495,17 @@ class RemoteCompanionService : Service() {
                     cameraMicManager?.stopMic()
                     JSONObject().apply { put("type", "mic_state"); put("active", false) }
                 }
+                "speaker_chunk" -> {
+                    cameraMicManager?.playSpeakerChunk(
+                        msg.optString("dataBase64", ""),
+                        msg.optInt("sampleRate", 16000)
+                    )
+                    null
+                }
+                "stop_speaker" -> {
+                    cameraMicManager?.stopSpeaker()
+                    null
+                }
                 else -> null
             }
         } catch (t: Throwable) {
