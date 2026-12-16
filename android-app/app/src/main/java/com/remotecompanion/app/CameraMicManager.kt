@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.ImageReader
@@ -46,6 +47,7 @@ class CameraMicManager(
 
     private var audioTrack: AudioTrack? = null
     private var speakerSampleRate = 0
+    private var speakerUsage = -1
     private val speakerExecutor = Executors.newSingleThreadExecutor()
 
     @SuppressLint("MissingPermission")
@@ -240,6 +242,20 @@ class CameraMicManager(
         audioRecord = null
     }
 
+    private fun pickLoudestSpeakerUsage(): Int {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return AudioAttributes.USAGE_MEDIA
+        val mediaMax = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val alarmMax = am.getStreamMaxVolume(AudioManager.STREAM_ALARM).coerceAtLeast(1)
+        val mediaRatio = am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / mediaMax
+        val alarmRatio = am.getStreamVolume(AudioManager.STREAM_ALARM).toFloat() / alarmMax
+        return if (alarmRatio > mediaRatio) {
+            AudioAttributes.USAGE_ALARM
+        } else {
+            AudioAttributes.USAGE_MEDIA
+        }
+    }
+
     fun playSpeakerChunk(dataBase64: String, sampleRate: Int = 16000) {
         if (dataBase64.isEmpty()) return
         val safeRate = sampleRate.coerceIn(8000, 48000)
@@ -247,8 +263,14 @@ class CameraMicManager(
             try {
                 val pcm = Base64.decode(dataBase64, Base64.DEFAULT)
                 if (pcm.isEmpty()) return@execute
+                val targetUsage = pickLoudestSpeakerUsage()
                 var track = audioTrack
-                if (track == null || speakerSampleRate != safeRate || track.state != AudioTrack.STATE_INITIALIZED) {
+                if (
+                    track == null ||
+                    speakerSampleRate != safeRate ||
+                    speakerUsage != targetUsage ||
+                    track.state != AudioTrack.STATE_INITIALIZED
+                ) {
                     try {
                         track?.stop()
                         track?.release()
@@ -262,7 +284,7 @@ class CameraMicManager(
                     track = AudioTrack.Builder()
                         .setAudioAttributes(
                             AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setUsage(targetUsage)
                                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                 .build()
                         )
@@ -285,6 +307,7 @@ class CameraMicManager(
                     track.play()
                     audioTrack = track
                     speakerSampleRate = safeRate
+                    speakerUsage = targetUsage
                 }
                 track.write(pcm, 0, pcm.size)
             } catch (e: Exception) {
@@ -304,6 +327,7 @@ class CameraMicManager(
             }
             audioTrack = null
             speakerSampleRate = 0
+            speakerUsage = -1
         }
     }
 
