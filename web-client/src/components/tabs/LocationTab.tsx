@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, MapPin, RefreshCw } from 'lucide-react';
+import { ExternalLink, MapPin, Play, RefreshCw, Square } from 'lucide-react';
 import LiveMap from '../../LiveMap';
 import type { PhoneLocation } from '../../types';
 
@@ -21,22 +21,39 @@ export default function LocationTab({
   return (
     <section className="map-workspace" aria-label="Phone location map">
       <div className="section-header map-workspace-header">
-        <h2 className="section-title">
-          <span className="map-copy-desktop">Live Device Location</span>
-          <span className="map-copy-phone">Phone location</span>
-        </h2>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <h2 className="section-title">
+            <span className="map-copy-desktop">Live Device Location</span>
+            <span className="map-copy-phone">Phone location</span>
+          </h2>
+          <span className={`pill ${liveLocation ? 'ok' : 'warn'}`}>
+            <span className="dot" />
+            {liveLocation ? 'Live Mode (3s)' : 'Manual Mode'}
+          </span>
+        </div>
+
         <div className="map-page-actions">
           <button
             type="button"
             className={liveLocation ? '' : 'secondary'}
-            aria-pressed={liveLocation}
-            onClick={() => setLiveLocation((value) => !value)}
+            disabled={liveLocation}
+            onClick={() => {
+              setLiveLocation(true);
+              refreshLocation();
+            }}
           >
-            <span className="map-copy-desktop">Live 3s: {liveLocation ? 'ON' : 'OFF'}</span>
-            <span className="map-copy-phone">Auto-refresh: {liveLocation ? 'On' : 'Off'}</span>
+            <Play size={14} /> Live Mode
+          </button>
+          <button
+            type="button"
+            className={!liveLocation ? '' : 'secondary'}
+            disabled={!liveLocation}
+            onClick={() => setLiveLocation(false)}
+          >
+            <Square size={14} /> Stop Live
           </button>
           <button type="button" className="secondary" onClick={refreshLocation} disabled={loadingLocation}>
-            <RefreshCw size={15} /> Refresh Now
+            <RefreshCw size={15} /> {loadingLocation ? 'Updating…' : 'Update Current Location'}
           </button>
         </div>
       </div>
@@ -47,12 +64,7 @@ export default function LocationTab({
           <span>
             {loadingLocation
               ? 'Requesting GPS/Network fix from your phone...'
-              : (
-                  <>
-                    <span className="map-copy-desktop">Click "Refresh Now" to fetch your phone coordinates.</span>
-                    <span className="map-copy-phone">Select Refresh Now to request your phone’s location.</span>
-                  </>
-                )}
+              : 'Click "Update Current Location" or "Live Mode" to place your phone on the map.'}
           </span>
         </div>
       ) : (
