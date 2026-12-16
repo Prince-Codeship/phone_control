@@ -478,11 +478,6 @@ class RemoteCompanionService : Service() {
                 "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
                 "get_activity_logs" -> ActivityMonitor.getHistoryJson()
                 "get_module_health" -> getModuleHealthJson()
-                "start_screen" -> handleStartScreen()
-                "stop_screen" -> {
-                    stopScreenSnapshots()
-                    JSONObject().apply { put("type", "screen_state"); put("active", false) }
-                }
                 "start_camera" -> handleStartCamera(msg.optString("facing", "back"))
                 "stop_camera" -> {
                     cameraMicManager?.stopCamera()
@@ -493,9 +488,6 @@ class RemoteCompanionService : Service() {
                     cameraMicManager?.stopMic()
                     JSONObject().apply { put("type", "mic_state"); put("active", false) }
                 }
-                "remote_tap" -> handleRemoteTap(msg)
-                "remote_swipe" -> handleRemoteSwipe(msg)
-                "remote_nav" -> handleRemoteNav(msg)
                 else -> null
             }
         } catch (t: Throwable) {
@@ -668,7 +660,6 @@ class RemoteCompanionService : Service() {
         shouldRun = false
         isRunning = false
         isWsConnected = false
-        stopScreenSnapshots()
         instance = null
         currentStatus = "Stopped"
         unregisterNetworkHealCallback()
