@@ -5,6 +5,7 @@ relay-server/data/
 .env
 .env.*
 *.log
+.vercel
 
 # Android / Gradle
 android-app/.gradle/
