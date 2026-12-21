@@ -102,13 +102,15 @@ function createRequestId(): string {
 }
 
 const DEFAULT_RELAY_URL = 'wss://phone-control-fn58.onrender.com';
+const LOCAL_DEV_DEVICE_ID = import.meta.env.VITE_DEFAULT_DEVICE_ID || '';
+const LOCAL_DEV_TOKEN = import.meta.env.VITE_DEFAULT_TOKEN || '';
 
 function getInitialDeviceId(): string {
-  return localStorage.getItem('mrc_deviceId') || '';
+  return localStorage.getItem('mrc_deviceId') || LOCAL_DEV_DEVICE_ID;
 }
 
 function getInitialToken(): string {
-  return localStorage.getItem('mrc_token') || '';
+  return localStorage.getItem('mrc_token') || LOCAL_DEV_TOKEN;
 }
 
 export default function App() {
