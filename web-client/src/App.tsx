@@ -102,25 +102,13 @@ function createRequestId(): string {
 }
 
 const DEFAULT_RELAY_URL = 'wss://phone-control-fn58.onrender.com';
-const DEFAULT_DEVICE_ID = 'phone-gdv3z4ps1lzqbvophfuxxkic';
-const DEFAULT_TOKEN = 'TIt4uBYnQQOUSs2y87fu9QdY2GpLKkiTIyomBBRamhAtTCcIDJpnZ20Z2NSn9lOM';
 
 function getInitialDeviceId(): string {
-  const stored = localStorage.getItem('mrc_deviceId');
-  if (!stored || stored === 'my-phone') {
-    localStorage.setItem('mrc_deviceId', DEFAULT_DEVICE_ID);
-    return DEFAULT_DEVICE_ID;
-  }
-  return stored;
+  return localStorage.getItem('mrc_deviceId') || '';
 }
 
 function getInitialToken(): string {
-  const stored = localStorage.getItem('mrc_token');
-  if (!stored || stored === '24273114') {
-    localStorage.setItem('mrc_token', DEFAULT_TOKEN);
-    return DEFAULT_TOKEN;
-  }
-  return stored;
+  return localStorage.getItem('mrc_token') || '';
 }
 
 export default function App() {
@@ -632,6 +620,13 @@ export default function App() {
 
       const trimmedId = deviceId.trim();
       const trimmedToken = token.trim();
+      if (!trimmedId || !trimmedToken) {
+        wantConnectedRef.current = false;
+        setRelayConnecting(false);
+        setShowSettings(true);
+        setErrorMsg('Enter your Device ID and Pairing Token to connect.');
+        return;
+      }
       try {
         localStorage.setItem('mrc_relay', trimmedRelayUrl);
         localStorage.setItem('mrc_deviceId', trimmedId);
@@ -1506,7 +1501,7 @@ export default function App() {
                 <input
                   id="device-id"
                   type="text"
-                  placeholder={DEFAULT_DEVICE_ID}
+                  placeholder="Enter Device ID"
                   value={deviceId}
                   onChange={(e) => setDeviceId(e.target.value)}
                   autoComplete="off"
