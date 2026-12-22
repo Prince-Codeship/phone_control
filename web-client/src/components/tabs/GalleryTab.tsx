@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Image as ImageIcon, RefreshCw, Search, Video } from 'lucide-react';
 import type { MediaItem } from '../../types';
 import type { GalleryFilter } from './Tab';
@@ -15,6 +15,7 @@ interface Props {
   gallerySearch: string;
   setGallerySearch: React.Dispatch<React.SetStateAction<string>>;
   sendCmd: (payload: Record<string, unknown>) => void;
+  prioritizeThumb: (id: string) => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -30,7 +31,31 @@ function formatBytes(bytes: number): string {
 }
 
 export default function GalleryTab(props: Props) {
-  const { filteredMedia, mediaItems, galleryLimit, setGalleryLimit, refreshGallery, loadingGallery, galleryFilter, setGalleryFilter, gallerySearch, setGallerySearch, sendCmd } = props;
+  const { filteredMedia, mediaItems, galleryLimit, setGalleryLimit, refreshGallery, loadingGallery, galleryFilter, setGalleryFilter, gallerySearch, setGallerySearch, sendCmd, prioritizeThumb } = props;
+  const gridRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const grid = gridRef.current;
+    if (!grid || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const id = (entry.target as HTMLElement).dataset.mediaId;
+          const hasThumb = (entry.target as HTMLElement).dataset.hasThumb === '1';
+          if (id && !hasThumb) {
+            prioritizeThumb(id);
+          }
+        }
+      },
+      { rootMargin: '250px 0px' }
+    );
+
+    const cards = grid.querySelectorAll<HTMLElement>('[data-media-id]');
+    cards.forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [filteredMedia, prioritizeThumb]);
 
   return (
             <>
@@ -100,11 +125,13 @@ export default function GalleryTab(props: Props) {
                     : 'No photos or videos match these filters.'}
                 </div>
               ) : (
-                <div className="gallery-grid">
+                <div className="gallery-grid" ref={gridRef}>
                   {filteredMedia.map((item) => (
                     <div
                       key={item.id}
                       className="media-card"
+                      data-media-id={item.id}
+                      data-has-thumb={item.thumbBase64 ? '1' : '0'}
                       role="button"
                       tabIndex={0}
                       aria-label={`Open ${item.name}`}

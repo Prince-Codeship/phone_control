@@ -119,6 +119,7 @@ export type ServerMessage =
     }
   | { type: 'upload_ack'; requestId?: string; path: string; ok: boolean }
   | { type: 'gallery_list'; requestId?: string; items: MediaItem[] }
+  | { type: 'gallery_new_item'; item: MediaItem }
   | {
       type: 'media_data';
       requestId?: string;

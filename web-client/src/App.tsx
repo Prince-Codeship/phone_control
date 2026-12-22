@@ -34,6 +34,7 @@ import {
   deriveRelayAuthToken,
   encryptEnvelope,
 } from './e2ee';
+import { loadDeviceGallery, saveDeviceGallery } from './galleryStore';
 
 const STORAGE_ROOT = '/storage/emulated/0';
 
@@ -236,6 +237,38 @@ export default function App() {
       });
     }
   }, [sendEncrypted]);
+
+  useEffect(() => {
+    const id = deviceId.trim();
+    if (!id) return;
+    let cancelled = false;
+    void loadDeviceGallery(id).then((saved) => {
+      if (cancelled || saved.length === 0) return;
+      setMediaItems((prev) => {
+        if (prev.length === 0) return saved;
+        const thumbMap = new Map(saved.filter((m) => m.thumbBase64).map((m) => [m.id, m.thumbBase64]));
+        const merged = prev.map((m) => ({ ...m, thumbBase64: m.thumbBase64 ?? thumbMap.get(m.id) }));
+        const prevIds = new Set(prev.map((m) => m.id));
+        const extra = saved.filter((m) => !prevIds.has(m.id));
+        return [...merged, ...extra];
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceId]);
+
+  const prioritizeThumb = useCallback((id: string) => {
+    const queue = thumbQueueRef.current;
+    const idx = queue.indexOf(id);
+    if (idx > 0) {
+      queue.splice(idx, 1);
+      queue.unshift(id);
+    } else if (idx === -1) {
+      queue.unshift(id);
+    }
+    pumpThumbQueue(wsRef.current);
+  }, [pumpThumbQueue]);
 
   const sendCmd = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -656,30 +689,46 @@ export default function App() {
               const thumbMap = new Map(
                 prev.filter((m) => m.thumbBase64).map((m) => [m.id, m.thumbBase64])
               );
+              const incomingIds = new Set(msg.items.map((m) => m.id));
               const merged = msg.items.map((item) => ({
                 ...item,
                 thumbBase64: item.thumbBase64 ?? thumbMap.get(item.id),
               }));
-              mergedForQueue = merged;
-              return merged;
+              const olderSaved = prev.filter((m) => !incomingIds.has(m.id));
+              mergedForQueue = [...merged, ...olderSaved];
+              void saveDeviceGallery(deviceId.trim(), mergedForQueue);
+              return mergedForQueue;
             });
             setLoadingGallery(false);
             thumbQueueRef.current = mergedForQueue
               .filter((item) => !item.thumbBase64)
-              .slice(0, 60)
               .map((item) => item.id);
             thumbInFlightRef.current = 0;
             pumpThumbQueue(ws);
             break;
           }
+          case 'gallery_new_item': {
+            const incoming = msg.item;
+            setMediaItems((prev) => {
+              const next = [incoming, ...prev.filter((m) => m.id !== incoming.id)];
+              void saveDeviceGallery(deviceId.trim(), next);
+              return next;
+            });
+            if (!incoming.thumbBase64) {
+              prioritizeThumb(incoming.id);
+            }
+            break;
+          }
           case 'media_data':
             if (msg.kind === 'thumb') {
               thumbInFlightRef.current = Math.max(0, thumbInFlightRef.current - 1);
-              setMediaItems((prev) =>
-                prev.map((m) =>
+              setMediaItems((prev) => {
+                const next = prev.map((m) =>
                   m.id === msg.id ? { ...m, thumbBase64: msg.dataBase64 } : m
-                )
-              );
+                );
+                void saveDeviceGallery(deviceId.trim(), next);
+                return next;
+              });
               pumpThumbQueue(ws);
             } else {
               setPreviewMedia({
@@ -917,6 +966,14 @@ export default function App() {
     refreshLocation();
     loadedTabsRef.current.add('terminal');
     loadedTabsRef.current.add('location');
+
+    const bgGalleryTimer = window.setTimeout(() => {
+      if (!cameraActiveRef.current && !screenStreamingRef.current && !loadedTabsRef.current.has('gallery')) {
+        loadedTabsRef.current.add('gallery');
+        refreshGallery(galleryLimit);
+      }
+    }, 2_500);
+    return () => window.clearTimeout(bgGalleryTimer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relayConnected, deviceOnline]);
 
@@ -1161,6 +1218,7 @@ export default function App() {
             gallerySearch={gallerySearch}
             setGallerySearch={setGallerySearch}
             sendCmd={sendCmd}
+            prioritizeThumb={prioritizeThumb}
           />
         );
       case 'storage':

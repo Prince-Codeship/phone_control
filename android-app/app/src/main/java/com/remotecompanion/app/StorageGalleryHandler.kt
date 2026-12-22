@@ -2,10 +2,13 @@ package com.remotecompanion.app
 
 import android.content.ContentUris
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Size
@@ -14,10 +17,151 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Executors
 
 object StorageGalleryHandler {
 
     private const val MAX_TRANSFER_BYTES = 8 * 1024 * 1024 // 8 MB safe limit for Base64 + E2EE RAM budget
+    private val observerExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var mediaObserver: ContentObserver? = null
+    @Volatile
+    private var lastObservedMediaId: Long = 0L
+
+    fun registerMediaObserver(context: Context, onNewMedia: (JSONObject) -> Unit) {
+        if (mediaObserver != null) return
+        val appCtx = context.applicationContext
+        observerExecutor.execute {
+            lastObservedMediaId = queryMaxMediaId(appCtx)
+        }
+        val debouncedScan = Runnable {
+            observerExecutor.execute {
+                try {
+                    scanNewMedia(appCtx, onNewMedia)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val obs = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                mainHandler.removeCallbacks(debouncedScan)
+                mainHandler.postDelayed(debouncedScan, 1_500L)
+            }
+        }
+        mediaObserver = obs
+        try {
+            appCtx.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                obs
+            )
+            appCtx.contentResolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                true,
+                obs
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun unregisterMediaObserver(context: Context) {
+        val obs = mediaObserver ?: return
+        mediaObserver = null
+        try {
+            context.applicationContext.contentResolver.unregisterContentObserver(obs)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun queryMaxMediaId(context: Context): Long {
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Files.getContentUri("external")
+        }
+        val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
+        val selectionArgs = arrayOf(
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+        )
+        return try {
+            context.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.Files.FileColumns._ID),
+                selection,
+                selectionArgs,
+                "${MediaStore.Files.FileColumns._ID} DESC"
+            )?.use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            } ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+    }
+
+    private fun scanNewMedia(context: Context, onNewMedia: (JSONObject) -> Unit) {
+        val prevMax = lastObservedMediaId
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Files.getContentUri("external")
+        }
+        val projection = arrayOf(
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.MIME_TYPE,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.MEDIA_TYPE
+        )
+        val selection = "(${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?) AND ${MediaStore.Files.FileColumns._ID}>?"
+        val selectionArgs = arrayOf(
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
+            prevMax.toString()
+        )
+        val sortOrder = "${MediaStore.Files.FileColumns._ID} ASC"
+        var maxSeen = prevMax
+        val newItems = mutableListOf<JSONObject>()
+
+        context.contentResolver.query(collection, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MIME_TYPE)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATE_ADDED)
+            val typeCol = cursor.getColumnIndexOrThrow(MediaStore.Files.FileColumns.MEDIA_TYPE)
+
+            while (cursor.moveToNext() && newItems.size < 10) {
+                val id = cursor.getLong(idCol)
+                if (id > maxSeen) maxSeen = id
+                val mediaType = cursor.getInt(typeCol)
+                val isVideo = mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                val name = cursor.getString(nameCol) ?: "media_$id"
+                if (name.startsWith(".pending-")) continue
+
+                val item = JSONObject().apply {
+                    put("id", id.toString())
+                    put("name", name)
+                    put("mimeType", cursor.getString(mimeCol) ?: if (isVideo) "video/mp4" else "image/jpeg")
+                    put("size", cursor.getLong(sizeCol))
+                    put("dateAdded", cursor.getLong(dateCol) * 1000L)
+                    put("isVideo", isVideo)
+                }
+                val thumbRes = getMediaThumbnail(context, id.toString())
+                if (thumbRes.optString("type") == "media_data") {
+                    item.put("thumbBase64", thumbRes.optString("dataBase64"))
+                }
+                newItems.add(item)
+            }
+        }
+        if (maxSeen > lastObservedMediaId) {
+            lastObservedMediaId = maxSeen
+        }
+        for (item in newItems) {
+            onNewMedia(item)
+        }
+    }
 
     fun listFiles(requestedPath: String?): JSONObject {
         val baseDir = Environment.getExternalStorageDirectory()

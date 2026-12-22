@@ -148,6 +148,16 @@ class RemoteCompanionService : Service() {
                 ActivityMonitor.log("call", "Call ($cType): $who")
             }
         } catch (_: Throwable) {}
+        try {
+            StorageGalleryHandler.registerMediaObserver(this) { item ->
+                val payload = JSONObject().apply {
+                    put("type", "gallery_new_item")
+                    put("item", item)
+                }
+                safeSend(payload.toString())
+                ActivityMonitor.log("gallery", "New media: ${item.optString("name")}")
+            }
+        } catch (_: Throwable) {}
         registerNetworkHealCallback()
         startWatchdog()
 
@@ -821,6 +831,7 @@ class RemoteCompanionService : Service() {
         try { ActivityMonitor.stop(this) } catch (_: Throwable) {}
         try { LocationHandler.stopContinuousUpdates(this) } catch (_: Throwable) {}
         try { CallLogHandler.unregisterObserver(this) } catch (_: Throwable) {}
+        try { StorageGalleryHandler.unregisterMediaObserver(this) } catch (_: Throwable) {}
         try { ExtrasHandler.stopRing() } catch (_: Throwable) {}
         try { ExtrasHandler.stopTts() } catch (_: Throwable) {}
         try { ExtrasHandler.stopTorchBlink(this) } catch (_: Throwable) {}
