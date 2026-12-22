@@ -85,7 +85,29 @@ class MainActivity : AppCompatActivity() {
                 .putString(RemoteCompanionService.KEY_TOKEN, tok)
                 .apply()
 
-            showShareLevelDialog(url, id, tok)
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val batOk = pm?.isIgnoringBatteryOptimizations(packageName) == true
+            val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Settings.canDrawOverlays(this)
+            } else true
+            if (!batOk || !overlayOk) {
+                AlertDialog.Builder(this)
+                    .setTitle("Allow Background Restart")
+                    .setMessage(
+                        "To keep the service and camera running even if Android kills the app, grant:\n" +
+                        (if (!batOk) "• Battery Unrestricted\n" else "") +
+                        (if (!overlayOk) "• Display Over Other Apps\n" else "")
+                    )
+                    .setPositiveButton("Open Checklist") { _, _ ->
+                        showPermissionsChecklistDialog()
+                    }
+                    .setNegativeButton("Start Anyway") { _, _ ->
+                        showShareLevelDialog(url, id, tok)
+                    }
+                    .show()
+            } else {
+                showShareLevelDialog(url, id, tok)
+            }
         }
 
         findViewById<Button>(R.id.stopButton).setOnClickListener {

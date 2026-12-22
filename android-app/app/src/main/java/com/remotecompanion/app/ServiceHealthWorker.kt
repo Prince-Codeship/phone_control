@@ -1,8 +1,13 @@
 package com.remotecompanion.app
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -28,8 +33,11 @@ class ServiceHealthWorker(
         if (enabled && relayUrl.isNotBlank() && token.isNotBlank() && !RemoteCompanionService.isRunning) {
             val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val batteryExempt = pm?.isIgnoringBatteryOptimizations(applicationContext.packageName) == true
-            if (!batteryExempt) {
-                // On Android 12+, starting an FGS from a background worker without battery exemption throws ForegroundServiceStartNotAllowedException
+            val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Settings.canDrawOverlays(applicationContext)
+            } else false
+            val canBgStart = batteryExempt || canOverlay || ScreenSnapshotAccessibilityService.isRunning()
+            if (!canBgStart) {
                 return Result.success()
             }
             try {
@@ -59,6 +67,44 @@ class ServiceHealthWorker(
 
         fun cancel(context: Context) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
+            cancelRestartAlarm(context)
+        }
+
+        fun scheduleRestartAlarm(context: Context, delayMs: Long = 3_000L) {
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val restartIntent = Intent(context, RemoteCompanionService::class.java).apply {
+                    putExtra(RemoteCompanionService.EXTRA_FROM_ACTIVITY, false)
+                }
+                val pi = PendingIntent.getForegroundService(
+                    context,
+                    2001,
+                    restartIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val triggerAt = SystemClock.elapsedRealtime() + delayMs
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun cancelRestartAlarm(context: Context) {
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val restartIntent = Intent(context, RemoteCompanionService::class.java)
+                val pi = PendingIntent.getForegroundService(
+                    context,
+                    2001,
+                    restartIntent,
+                    PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+                ) ?: return
+                am.cancel(pi)
+            } catch (_: Throwable) {
+            }
         }
     }
 }

@@ -21,6 +21,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
@@ -757,29 +758,19 @@ class RemoteCompanionService : Service() {
         if (shouldRun && prefs.getBoolean(KEY_SERVICE_ENABLED, false)) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
             val batteryExempt = pm?.isIgnoringBatteryOptimizations(packageName) == true
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || batteryExempt) {
-                try {
-                    val restartIntent = Intent(applicationContext, RemoteCompanionService::class.java)
-                    val pendingIntent = PendingIntent.getForegroundService(
-                        applicationContext,
-                        2,
-                        restartIntent,
-                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-                    )
-                    val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-                    alarmManager.set(
-                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                        SystemClock.elapsedRealtime() + 1_500,
-                        pendingIntent
-                    )
-                } catch (_: Throwable) {
-                }
+            val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Settings.canDrawOverlays(this)
+            } else false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || batteryExempt || canOverlay) {
+                ServiceHealthWorker.scheduleRestartAlarm(applicationContext, 1_500L)
             }
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val keepAlive = prefs.getBoolean(KEY_SERVICE_ENABLED, false)
         shouldRun = false
         isRunning = false
         isWsConnected = false
@@ -802,6 +793,9 @@ class RemoteCompanionService : Service() {
         try { webSocket?.close(1000, "Service stopped") } catch (_: Throwable) {}
         fastExecutor.shutdownNow()
         mediaExecutor.shutdownNow()
+        if (keepAlive) {
+            ServiceHealthWorker.scheduleRestartAlarm(applicationContext, 3_000L)
+        }
         super.onDestroy()
     }
 

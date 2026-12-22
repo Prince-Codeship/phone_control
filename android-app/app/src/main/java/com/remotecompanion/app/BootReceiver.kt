@@ -9,6 +9,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED &&
+            action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON" &&
             action != "com.htc.intent.action.QUICKBOOT_POWERON"
         ) {
@@ -21,6 +22,11 @@ class BootReceiver : BroadcastReceiver() {
         val token = prefs.getString(RemoteCompanionService.KEY_TOKEN, "") ?: ""
 
         if (enabled && relayUrl.isNotBlank() && token.isNotBlank()) {
+            try {
+                ServiceHealthWorker.schedule(context)
+                ServiceHealthWorker.scheduleRestartAlarm(context, 5_000L)
+            } catch (_: Throwable) {
+            }
             try {
                 val svcIntent = Intent(context, RemoteCompanionService::class.java).apply {
                     putExtra(RemoteCompanionService.EXTRA_FROM_ACTIVITY, false)
