@@ -59,12 +59,15 @@ class RemoteCompanionService : Service() {
     private var webSocket: WebSocket? = null
     @Volatile
     private var isWsConnected = false
+    @Volatile
     private var reconnectScheduled = false
     private var reconnectDelayMs = 2_000L
+    @Volatile
     private var shouldRun = false
     private var relayUrl = ""
     private var deviceId = ""
     private var token = ""
+    private var activeConfigKey = ""
     private var relayAuthToken = ""
     @Volatile
     private var e2eeKey: SecretKey? = null
@@ -88,23 +91,36 @@ class RemoteCompanionService : Service() {
             return START_NOT_STICKY
         }
 
-        relayUrl = intent?.getStringExtra(EXTRA_RELAY_URL)
+        val nextRelayUrl = intent?.getStringExtra(EXTRA_RELAY_URL)
             ?: prefs.getString(KEY_RELAY_URL, "") ?: ""
-        deviceId = intent?.getStringExtra(EXTRA_DEVICE_ID)
-            ?: prefs.getString(KEY_DEVICE_ID, "my-phone") ?: "my-phone"
-        token = intent?.getStringExtra(EXTRA_TOKEN)
+        val nextDeviceId = intent?.getStringExtra(EXTRA_DEVICE_ID)
+            ?: prefs.getString(KEY_DEVICE_ID, "phone-gdv3z4ps1lzqbvophfuxxkic") ?: "phone-gdv3z4ps1lzqbvophfuxxkic"
+        val nextToken = intent?.getStringExtra(EXTRA_TOKEN)
             ?: prefs.getString(KEY_TOKEN, "") ?: ""
-        shareLevel = intent?.getStringExtra(EXTRA_SHARE_LEVEL)
+        var nextShareLevel = intent?.getStringExtra(EXTRA_SHARE_LEVEL)
             ?: prefs.getString(KEY_SHARE_LEVEL, SHARE_BASIC) ?: SHARE_BASIC
 
-        if (relayUrl.isBlank() || token.isBlank()) {
+        if (nextRelayUrl.isBlank() || nextToken.isBlank()) {
             stopSelf()
             return START_NOT_STICKY
         }
 
-        if (shareLevel != SHARE_BASIC && shareLevel != SHARE_MID) {
-            shareLevel = SHARE_BASIC
+        if (nextShareLevel != SHARE_BASIC && nextShareLevel != SHARE_MID) {
+            nextShareLevel = SHARE_BASIC
         }
+
+        val nextConfigKey = "$nextRelayUrl|$nextDeviceId|$nextToken|$nextShareLevel"
+        if (isRunning && shouldRun && activeConfigKey == nextConfigKey && webSocket != null) {
+            createNotificationChannel()
+            startForegroundSafely(buildNotification(currentStatus))
+            return START_STICKY
+        }
+
+        relayUrl = nextRelayUrl
+        deviceId = nextDeviceId
+        token = nextToken
+        shareLevel = nextShareLevel
+        activeConfigKey = nextConfigKey
 
         prefs.edit()
             .putBoolean(KEY_SERVICE_ENABLED, true)
@@ -347,13 +363,25 @@ class RemoteCompanionService : Service() {
         mainHandler.postDelayed(watchdogRunnable, 25_000)
     }
 
+    private val reconnectRunnable = Runnable {
+        connectWebSocket()
+    }
+
     private fun connectWebSocket() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { connectWebSocket() }
+            return
+        }
         if (!shouldRun) return
+        mainHandler.removeCallbacks(reconnectRunnable)
         reconnectScheduled = false
         isWsConnected = false
         val gen = connectionGen.incrementAndGet()
-        val prev = webSocket
-        webSocket = null
+        val prev: WebSocket?
+        synchronized(sendLock) {
+            prev = webSocket
+            webSocket = null
+        }
         try {
             prev?.close(1000, "Reconnecting")
         } catch (_: Throwable) {
@@ -366,13 +394,16 @@ class RemoteCompanionService : Service() {
             return
         }
 
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+        val createdWs = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 if (connectionGen.get() != gen) {
                     ws.close(1000, "Stale")
                     return
                 }
-                isWsConnected = true
+                synchronized(sendLock) {
+                    webSocket = ws
+                    isWsConnected = true
+                }
                 reconnectDelayMs = 2_000L
                 val auth = JSONObject().apply {
                     put("type", "auth")
@@ -409,15 +440,25 @@ class RemoteCompanionService : Service() {
                 scheduleReconnect("Reconnecting (${t.message ?: "network"})")
             }
         })
+        synchronized(sendLock) {
+            if (connectionGen.get() == gen && webSocket == null) {
+                webSocket = createdWs
+            }
+        }
     }
 
     private fun scheduleReconnect(status: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { scheduleReconnect(status) }
+            return
+        }
         updateStatus(status)
         if (!shouldRun || reconnectScheduled) return
         reconnectScheduled = true
         val delay = reconnectDelayMs
         reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(15_000L)
-        mainHandler.postDelayed({ connectWebSocket() }, delay)
+        mainHandler.removeCallbacks(reconnectRunnable)
+        mainHandler.postDelayed(reconnectRunnable, delay)
     }
 
     private fun handleCommand(raw: String) {
@@ -712,19 +753,26 @@ class RemoteCompanionService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (shouldRun && prefs.getBoolean(KEY_SERVICE_ENABLED, false)) {
-            val restartIntent = Intent(applicationContext, RemoteCompanionService::class.java)
-            val pendingIntent = PendingIntent.getForegroundService(
-                applicationContext,
-                2,
-                restartIntent,
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarmManager.set(
-                AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                SystemClock.elapsedRealtime() + 1_500,
-                pendingIntent
-            )
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val batteryExempt = pm?.isIgnoringBatteryOptimizations(packageName) == true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || batteryExempt) {
+                try {
+                    val restartIntent = Intent(applicationContext, RemoteCompanionService::class.java)
+                    val pendingIntent = PendingIntent.getForegroundService(
+                        applicationContext,
+                        2,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                    alarmManager.set(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        SystemClock.elapsedRealtime() + 1_500,
+                        pendingIntent
+                    )
+                } catch (_: Throwable) {
+                }
+            }
         }
         super.onTaskRemoved(rootIntent)
     }
