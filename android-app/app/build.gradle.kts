@@ -11,8 +11,8 @@ android {
         applicationId = "com.remotecompanion.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.4.9"
+        versionCode = 24
+        versionName = "1.5.0"
     }
 
     buildTypes {

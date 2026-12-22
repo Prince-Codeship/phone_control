@@ -28,7 +28,7 @@ export default function ActivityTab(props: Props) {
               </div>
 
               <div className="chip-group">
-                {['all', 'screen', 'app', 'motion', 'call', 'power', 'camera', 'mic', 'system'].map((cat) => (
+                {['all', 'app', 'screen', 'security', 'network', 'motion', 'call', 'sms', 'notification', 'location', 'gallery', 'power', 'camera', 'mic', 'system'].map((cat) => (
                   <button
                     key={cat}
                     className={`chip ${activityFilter === cat ? 'active' : ''}`}

@@ -24,5 +24,6 @@ class SmsReceiver : BroadcastReceiver() {
             put("box", "inbox")
         }
         RemoteCompanionService.sendSmsEvent(item)
+        ActivityMonitor.log("sms", "SMS received from $address: ${body.take(80)}")
     }
 }

@@ -262,6 +262,9 @@ export default function App() {
       if (saved.smsList && saved.smsList.length > 0) {
         setSmsList((prev) => (prev.length === 0 ? saved.smsList! : prev));
       }
+      if (saved.activityLogs && saved.activityLogs.length > 0) {
+        setActivityLogs((prev) => (prev.length === 0 ? saved.activityLogs! : prev));
+      }
       if (saved.currentPath) {
         setCurrentPath(saved.currentPath);
         const savedFiles = saved.filesByPath?.[saved.currentPath];
@@ -915,9 +918,14 @@ export default function App() {
             break;
           case 'activity_logs_history':
             setActivityLogs(msg.items);
+            void saveDeviceDataPatch(deviceId.trim(), { activityLogs: msg.items });
             break;
           case 'activity_event':
-            setActivityLogs((prev) => [msg.item, ...prev].slice(0, 250));
+            setActivityLogs((prev) => {
+              const next = [msg.item, ...prev.filter((a) => a.id !== msg.item.id)].slice(0, 300);
+              void saveDeviceDataPatch(deviceId.trim(), { activityLogs: next });
+              return next;
+            });
             break;
           case 'module_health':
             setModuleHealth(msg.modules);

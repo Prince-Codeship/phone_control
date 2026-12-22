@@ -40,6 +40,7 @@ class CompanionNotificationListener : NotificationListenerService() {
         }
 
         RemoteCompanionService.sendNotificationEvent(item)
+        ActivityMonitor.log("notification", "$appName: ${title.ifBlank { text }.take(80)}")
     }
 
     companion object {

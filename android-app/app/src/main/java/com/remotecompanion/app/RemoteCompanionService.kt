@@ -338,6 +338,14 @@ class RemoteCompanionService : Service() {
                 .build()
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    val caps = cm?.getNetworkCapabilities(network)
+                    val kind = when {
+                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "Wi-Fi"
+                        caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Cellular"
+                        else -> "Internet"
+                    }
+                    ActivityMonitor.log("network", "Network connected ($kind)")
                     if (shouldRun && !isWsConnected) {
                         reconnectDelayMs = 2_000L
                         mainHandler.post { connectWebSocket() }
@@ -345,6 +353,7 @@ class RemoteCompanionService : Service() {
                 }
 
                 override fun onLost(network: Network) {
+                    ActivityMonitor.log("network", "Network lost")
                     if (shouldRun) {
                         isWsConnected = false
                         scheduleReconnect("Network lost — waiting")

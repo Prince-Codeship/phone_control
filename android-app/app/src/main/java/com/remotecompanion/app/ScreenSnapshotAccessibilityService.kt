@@ -22,6 +22,7 @@ class ScreenSnapshotAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
+        ActivityMonitor.onAppOpened(this, pkg)
         if (pkg != "com.android.settings" &&
             pkg != "com.google.android.packageinstaller" &&
             pkg != "com.android.packageinstaller" &&
