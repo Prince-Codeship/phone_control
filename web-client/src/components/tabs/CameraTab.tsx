@@ -11,7 +11,9 @@ interface Props {
   setCameraFacing: React.Dispatch<React.SetStateAction<'back' | 'front'>>;
   sendCmd: (payload: Record<string, unknown>) => void;
   canCameraMic: boolean;
-  cameraFrame: string | null;
+  hasCameraFrame: boolean;
+  cameraFrameRef: React.MutableRefObject<string | null>;
+  subscribeCameraFrame: (listener: ((b64: string) => void) | null) => void;
   talkingToPhone: boolean;
   speakerConfirmed: boolean;
   onStartTalking: () => void;
@@ -36,13 +38,28 @@ export default function CameraTab({
   setCameraFacing,
   sendCmd,
   canCameraMic,
-  cameraFrame,
+  hasCameraFrame,
+  cameraFrameRef,
+  subscribeCameraFrame,
   talkingToPhone,
   speakerConfirmed,
   onStartTalking,
   onStopTalking,
 }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    if (cameraFrameRef.current && imgRef.current) {
+      imgRef.current.src = `data:image/jpeg;base64,${cameraFrameRef.current}`;
+    }
+    subscribeCameraFrame((b64) => {
+      if (imgRef.current) {
+        imgRef.current.src = `data:image/jpeg;base64,${b64}`;
+      }
+    });
+    return () => subscribeCameraFrame(null);
+  }, [hasCameraFrame, cameraFrameRef, subscribeCameraFrame]);
   const resizeStartRef = useRef<ResizeStart | null>(null);
   const [outputSize, setOutputSize] = useState({ width: 100, height: 100 });
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -108,9 +125,9 @@ export default function CameraTab({
           Live Camera &amp; Microphone ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
         </h2>
         <div className="status-group">
-          <span className={`pill ${cameraActive && cameraFrame ? 'ok' : cameraActive ? 'warn' : ''}`}>
+          <span className={`pill ${cameraActive && hasCameraFrame ? 'ok' : cameraActive ? 'warn' : ''}`}>
             <span className="dot" />
-            Camera: {cameraActive && cameraFrame ? 'LIVE' : cameraActive ? 'Waiting for response...' : 'OFF'}
+            Camera: {cameraActive && hasCameraFrame ? 'LIVE' : cameraActive ? 'Waiting for response...' : 'OFF'}
           </span>
           <span className={`pill ${micActive && micConfirmed ? 'ok' : micActive ? 'warn' : ''}`}>
             <span className="dot" />
@@ -198,7 +215,7 @@ export default function CameraTab({
               and microphone streaming.
             </span>
           </div>
-        ) : !cameraFrame ? (
+        ) : !hasCameraFrame ? (
           <div className="empty-card camera-empty-state">
             <Camera size={36} />
             <span className="camera-copy-desktop">
@@ -214,7 +231,7 @@ export default function CameraTab({
             className="camera-output-frame"
             style={{ width: `${outputSize.width}%`, height: `${outputSize.height}%` }}
           >
-            <img src={`data:image/jpeg;base64,${cameraFrame}`} alt="Live phone camera output" />
+            <img ref={imgRef} alt="Live phone camera output" />
             <button
               type="button"
               className="camera-fullscreen-toggle"

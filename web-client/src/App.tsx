@@ -100,8 +100,11 @@ export default function App() {
   }, [activeTab]);
 
   // Camera & Mic state
-  const [screenFrame, setScreenFrame] = useState<string | null>(null);
+  const [hasScreenFrame, setHasScreenFrame] = useState(false);
+  const screenFrameRef = useRef<string | null>(null);
+  const screenFrameListenerRef = useRef<((b64: string) => void) | null>(null);
   const [screenStreaming, setScreenStreaming] = useState(false);
+  const screenStreamingRef = useRef(false);
   const [interactMode, setInteractMode] = useState(true);
   const [screenFps, setScreenFps] = useState(0);
   const [tapRipple, setTapRipple] = useState<{ xPct: number; yPct: number; id: number } | null>(
@@ -110,8 +113,18 @@ export default function App() {
   const frameCountRef = useRef(0);
   const dragStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const cameraActiveRef = useRef(false);
   const [cameraFacing, setCameraFacing] = useState<'back' | 'front'>('back');
-  const [cameraFrame, setCameraFrame] = useState<string | null>(null);
+  const [hasCameraFrame, setHasCameraFrame] = useState(false);
+  const cameraFrameRef = useRef<string | null>(null);
+  const cameraFrameListenerRef = useRef<((b64: string) => void) | null>(null);
+  const subscribeCameraFrame = useCallback((listener: ((b64: string) => void) | null) => {
+    cameraFrameListenerRef.current = listener;
+  }, []);
+  const subscribeScreenFrame = useCallback((listener: ((b64: string) => void) | null) => {
+    screenFrameListenerRef.current = listener;
+  }, []);
+  const loadedTabsRef = useRef<Set<string>>(new Set());
   const [micActive, setMicActive] = useState(false);
   const [micConfirmed, setMicConfirmed] = useState(false);
   const lastMicChunkAtRef = useRef(0);
@@ -211,7 +224,8 @@ export default function App() {
 
   const pumpThumbQueue = useCallback((ws: WebSocket | null) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    while (thumbInFlightRef.current < 3 && thumbQueueRef.current.length > 0) {
+    if (cameraActiveRef.current || screenStreamingRef.current) return;
+    while (thumbInFlightRef.current < 2 && thumbQueueRef.current.length > 0) {
       const id = thumbQueueRef.current.shift();
       if (!id) break;
       thumbInFlightRef.current += 1;
@@ -594,11 +608,18 @@ export default function App() {
               sendEncrypted(ws, { type: 'get_device_info', requestId: createRequestId() });
             } else {
               setDeviceInfo(null);
+              cameraActiveRef.current = false;
+              screenStreamingRef.current = false;
+              loadedTabsRef.current.clear();
               setCameraActive(false);
+              setHasCameraFrame(false);
+              cameraFrameRef.current = null;
               setMicActive(false);
               setMicConfirmed(false);
               setSpeakerConfirmed(false);
               setScreenStreaming(false);
+              setHasScreenFrame(false);
+              screenFrameRef.current = null;
               setIsRinging(false);
               setIsTorchBlinking(false);
             }
@@ -756,36 +777,51 @@ export default function App() {
             setOpenUrlInput('');
             break;
           case 'camera_frame':
-            setCameraFrame(msg.dataBase64);
-            setCameraActive(true);
+            cameraFrameRef.current = msg.dataBase64;
+            cameraFrameListenerRef.current?.(msg.dataBase64);
+            cameraActiveRef.current = true;
+            setHasCameraFrame((prev) => (prev ? prev : true));
+            setCameraActive((prev) => (prev ? prev : true));
             break;
           case 'mic_chunk':
             lastMicChunkAtRef.current = Date.now();
-            setMicConfirmed(true);
+            setMicConfirmed((prev) => (prev ? prev : true));
             playPcmChunk(msg.dataBase64, msg.sampleRate);
-            setMicActive(true);
+            setMicActive((prev) => (prev ? prev : true));
             break;
           case 'speaker_state':
             if (msg.active) {
               lastSpeakerAckAtRef.current = Date.now();
-              setSpeakerConfirmed(true);
+              setSpeakerConfirmed((prev) => (prev ? prev : true));
             } else {
               lastSpeakerAckAtRef.current = 0;
               setSpeakerConfirmed(false);
             }
             break;
           case 'screen_frame':
-            setScreenFrame(msg.dataBase64);
-            setScreenStreaming(true);
+            screenFrameRef.current = msg.dataBase64;
+            screenFrameListenerRef.current?.(msg.dataBase64);
+            screenStreamingRef.current = true;
+            setHasScreenFrame((prev) => (prev ? prev : true));
+            setScreenStreaming((prev) => (prev ? prev : true));
             frameCountRef.current += 1;
             break;
           case 'screen_state':
+            screenStreamingRef.current = msg.active;
             setScreenStreaming(msg.active);
+            if (!msg.active) {
+              setHasScreenFrame(false);
+              screenFrameRef.current = null;
+              pumpThumbQueue(wsRef.current);
+            }
             break;
           case 'camera_state':
+            cameraActiveRef.current = msg.active;
             setCameraActive(msg.active);
             if (!msg.active) {
-              setCameraFrame(null);
+              setHasCameraFrame(false);
+              cameraFrameRef.current = null;
+              pumpThumbQueue(wsRef.current);
             }
             break;
           case 'mic_state':
@@ -869,7 +905,7 @@ export default function App() {
     return () => clearInterval(fpsTimer);
   }, []);
 
-  // Staggered auto-fetch once phone comes online (30s cooldown prevents reconnect storms)
+  // Lightweight startup fetch: only essentials; other tabs load lazily when opened
   useEffect(() => {
     if (!relayConnected || !deviceOnline) return;
     const now = Date.now();
@@ -879,31 +915,42 @@ export default function App() {
     sendCmd({ type: 'get_device_info' });
     refreshActivityLogs();
     refreshLocation();
-
-    const t1 = window.setTimeout(() => {
-      refreshNotifications();
-      refreshCallLogs();
-      refreshSms();
-    }, 300);
-
-    const t2 = window.setTimeout(() => {
-      refreshFiles(currentPath);
-      refreshContacts();
-    }, 700);
-
-    const t3 = window.setTimeout(() => {
-      refreshGallery(60);
-      sendCmd({ type: 'get_calendar' });
-      sendCmd({ type: 'get_apps' });
-    }, 1200);
-
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-    };
+    loadedTabsRef.current.add('terminal');
+    loadedTabsRef.current.add('location');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [relayConnected, deviceOnline]);
+
+  // Lazy per-tab fetch on first visit while online
+  useEffect(() => {
+    if (!relayConnected || !deviceOnline) return;
+    if (loadedTabsRef.current.has(activeTab)) return;
+    loadedTabsRef.current.add(activeTab);
+
+    switch (activeTab) {
+      case 'gallery':
+        refreshGallery(60);
+        break;
+      case 'storage':
+        refreshFiles(currentPath);
+        break;
+      case 'notifications':
+        refreshNotifications();
+        break;
+      case 'calls':
+        refreshCallLogs();
+        break;
+      case 'sms':
+        refreshSms();
+        break;
+      case 'contacts':
+        refreshContacts();
+        break;
+      case 'tools':
+        refreshTools();
+        break;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, relayConnected, deviceOnline]);
 
   useEffect(() => {
     if (!relayConnected || !deviceOnline || activeTab !== 'location' || !liveLocation) {
@@ -1072,7 +1119,9 @@ export default function App() {
         return (
           <ScreenTab
             deviceInfo={deviceInfo}
-            screenFrame={screenFrame}
+            hasScreenFrame={hasScreenFrame}
+            screenFrameRef={screenFrameRef}
+            subscribeScreenFrame={subscribeScreenFrame}
             screenStreaming={screenStreaming}
             canScreen={canCameraMic}
             sendCmd={sendCmd}
@@ -1089,7 +1138,9 @@ export default function App() {
             setCameraFacing={setCameraFacing}
             sendCmd={sendCmd}
             canCameraMic={canCameraMic}
-            cameraFrame={cameraFrame}
+            hasCameraFrame={hasCameraFrame}
+            cameraFrameRef={cameraFrameRef}
+            subscribeCameraFrame={subscribeCameraFrame}
             talkingToPhone={talkingToPhone}
             speakerConfirmed={speakerConfirmed}
             onStartTalking={startTalking}

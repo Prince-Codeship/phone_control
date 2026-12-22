@@ -1,9 +1,12 @@
+import React, { useEffect, useRef } from 'react';
 import { Monitor, Play, Square } from 'lucide-react';
 import type { DeviceInfo } from '../../types';
 
 interface Props {
   deviceInfo: DeviceInfo | null;
-  screenFrame: string | null;
+  hasScreenFrame: boolean;
+  screenFrameRef: React.MutableRefObject<string | null>;
+  subscribeScreenFrame: (listener: ((b64: string) => void) | null) => void;
   screenStreaming: boolean;
   canScreen: boolean;
   sendCmd: (payload: Record<string, unknown>) => void;
@@ -11,11 +14,27 @@ interface Props {
 
 export default function ScreenTab({
   deviceInfo,
-  screenFrame,
+  hasScreenFrame,
+  screenFrameRef,
+  subscribeScreenFrame,
   screenStreaming,
   canScreen,
   sendCmd,
 }: Props) {
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    if (screenFrameRef.current && imgRef.current) {
+      imgRef.current.src = `data:image/jpeg;base64,${screenFrameRef.current}`;
+    }
+    subscribeScreenFrame((b64) => {
+      if (imgRef.current) {
+        imgRef.current.src = `data:image/jpeg;base64,${b64}`;
+      }
+    });
+    return () => subscribeScreenFrame(null);
+  }, [hasScreenFrame, screenFrameRef, subscribeScreenFrame]);
+
   return (
     <section aria-label="Phone screen snapshots">
       <div className="section-header">
@@ -23,9 +42,9 @@ export default function ScreenTab({
           Screen Snapshots ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
         </h2>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span className={`pill ${screenStreaming && screenFrame ? 'ok' : screenStreaming ? 'warn' : ''}`}>
+          <span className={`pill ${screenStreaming && hasScreenFrame ? 'ok' : screenStreaming ? 'warn' : ''}`}>
             <span className="dot" />
-            {screenStreaming && screenFrame
+            {screenStreaming && hasScreenFrame
               ? '1 FPS Live'
               : screenStreaming
                 ? 'Waiting for response...'
@@ -58,7 +77,7 @@ export default function ScreenTab({
             FPS screen snapshots.
           </span>
         </div>
-      ) : !screenFrame ? (
+      ) : !hasScreenFrame ? (
         <div className="empty-card">
           <Monitor size={36} />
           <strong style={{ color: 'var(--text)' }}>Ready for Screen Snapshots</strong>
@@ -71,7 +90,7 @@ export default function ScreenTab({
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
           <img
-            src={`data:image/jpeg;base64,${screenFrame}`}
+            ref={imgRef}
             alt="Live Phone Screen Snapshot"
             style={{
               maxHeight: '72vh',

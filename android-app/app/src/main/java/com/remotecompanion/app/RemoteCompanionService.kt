@@ -47,7 +47,8 @@ class RemoteCompanionService : Service() {
         .retryOnConnectionFailure(true)
         .build()
 
-    private val fastExecutor = Executors.newFixedThreadPool(2)
+    private val realtimeExecutor = Executors.newFixedThreadPool(4)
+    private val bulkExecutor = Executors.newFixedThreadPool(2)
     private val mediaExecutor = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sendLock = Any()
@@ -194,7 +195,7 @@ class RemoteCompanionService : Service() {
         if (cachedKeySeed == seed && e2eeKey != null && relayAuthToken.isNotEmpty()) {
             connectWebSocket()
         } else {
-            fastExecutor.execute {
+            realtimeExecutor.execute {
                 try {
                     relayAuthToken = E2eeCrypto.deriveRelayAuthToken(token)
                     e2eeKey = E2eeCrypto.deriveAesKey(token, deviceId)
@@ -425,11 +426,23 @@ class RemoteCompanionService : Service() {
 
             override fun onMessage(ws: WebSocket, text: String) {
                 if (connectionGen.get() != gen) return
-                val isHeavy = text.contains("list_gallery") ||
+                val isMedia = text.contains("list_gallery") ||
                     text.contains("get_media_") ||
                     text.contains("download_file") ||
-                    text.contains("upload_file")
-                val pool = if (isHeavy) mediaExecutor else fastExecutor
+                    text.contains("upload_file") ||
+                    text.contains("list_files")
+                val isBulk = text.contains("get_contacts") ||
+                    text.contains("get_apps") ||
+                    text.contains("get_sms") ||
+                    text.contains("get_call_logs") ||
+                    text.contains("get_calendar") ||
+                    text.contains("get_notifications") ||
+                    text.contains("get_activity_logs")
+                val pool = when {
+                    isMedia -> mediaExecutor
+                    isBulk -> bulkExecutor
+                    else -> realtimeExecutor
+                }
                 try {
                     pool.execute { handleCommand(text) }
                 } catch (_: Throwable) {
@@ -818,7 +831,8 @@ class RemoteCompanionService : Service() {
         wakeLock = null
         mainHandler.removeCallbacksAndMessages(null)
         try { webSocket?.close(1000, "Service stopped") } catch (_: Throwable) {}
-        fastExecutor.shutdownNow()
+        realtimeExecutor.shutdownNow()
+        bulkExecutor.shutdownNow()
         mediaExecutor.shutdownNow()
         if (keepAlive) {
             ServiceHealthWorker.scheduleRestartAlarm(applicationContext, 3_000L)

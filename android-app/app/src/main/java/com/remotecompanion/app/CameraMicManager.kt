@@ -91,7 +91,7 @@ class CameraMicManager(
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameMs < 200) return@setOnImageAvailableListener
+                if (now - lastFrameMs < 150) return@setOnImageAvailableListener
                 lastFrameMs = now
 
                 val buf = img.planes[0].buffer
@@ -113,7 +113,7 @@ class CameraMicManager(
                     try {
                         val req = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                             addTarget(reader.surface)
-                            set(CaptureRequest.JPEG_QUALITY, 55.toByte())
+                            set(CaptureRequest.JPEG_QUALITY, 45.toByte())
                         }
                         @Suppress("DEPRECATION")
                         device.createCaptureSession(
