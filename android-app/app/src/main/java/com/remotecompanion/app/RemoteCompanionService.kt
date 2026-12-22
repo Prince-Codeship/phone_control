@@ -154,7 +154,8 @@ class RemoteCompanionService : Service() {
                     put("type", "gallery_new_item")
                     put("item", item)
                 }
-                safeSend(payload.toString())
+                val itemId = item.optString("id", System.currentTimeMillis().toString())
+                safeSend(payload.toString(), vaultKey = "gallery_new_item:$itemId")
                 ActivityMonitor.log("gallery", "New media: ${item.optString("name")}")
             }
         } catch (_: Throwable) {}
@@ -279,11 +280,57 @@ class RemoteCompanionService : Service() {
         }
     }
 
-    private fun safeSend(text: String, isMediaFrame: Boolean = false, encrypt: Boolean = true) {
+    @Volatile
+    private var lastDbPushMs: Long = 0L
+
+    private fun pushDbSyncOnConnect() {
+        val now = System.currentTimeMillis()
+        if (now - lastDbPushMs < 60_000L) return
+        lastDbPushMs = now
+        bulkExecutor.execute {
+            try {
+                if (!shouldRun || !isWsConnected) return@execute
+                val contacts = ExtrasHandler.getContacts(this)
+                if (contacts.optString("type") == "contacts_list") {
+                    safeSend(contacts.toString(), vaultKey = "contacts_list")
+                }
+                val calls = CallLogHandler.getCallLogs(this)
+                if (calls.optString("type") == "call_logs_history") {
+                    safeSend(calls.toString(), vaultKey = "calls_history")
+                }
+                val gallery = StorageGalleryHandler.listGallery(this, 100)
+                if (gallery.optString("type") == "gallery_list") {
+                    safeSend(gallery.toString(), vaultKey = "gallery_list")
+                    val items = gallery.optJSONArray("items")
+                    if (items != null) {
+                        val thumbLimit = minOf(items.length(), 30)
+                        for (i in 0 until thumbLimit) {
+                            if (!shouldRun || !isWsConnected) break
+                            val id = items.optJSONObject(i)?.optString("id").orEmpty()
+                            if (id.isNotEmpty()) {
+                                val thumb = StorageGalleryHandler.getMediaThumbnail(this, id)
+                                if (thumb.optString("type") == "media_data") {
+                                    safeSend(thumb.toString(), vaultKey = "gallery_thumb:$id")
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun safeSend(
+        text: String,
+        isMediaFrame: Boolean = false,
+        encrypt: Boolean = true,
+        vaultKey: String? = null
+    ) {
         val outbound = if (encrypt) {
             val key = e2eeKey ?: return
             try {
-                E2eeCrypto.encryptEnvelope(text, key)
+                E2eeCrypto.encryptEnvelope(text, key, vaultKey)
             } catch (_: Throwable) {
                 return
             }
@@ -534,6 +581,7 @@ class RemoteCompanionService : Service() {
                     if (moduleHealth.isNotEmpty()) {
                         safeSend(getModuleHealthJson().toString())
                     }
+                    pushDbSyncOnConnect()
                     ExtrasHandler.getDeviceStatus(this, shareLevel)
                 }
                 "get_device_info" -> ExtrasHandler.getDeviceStatus(this, shareLevel)
@@ -625,7 +673,16 @@ class RemoteCompanionService : Service() {
                 }
             }
             if (requestId.isNotEmpty()) reply.put("requestId", requestId)
-            safeSend(reply.toString())
+            val vKey = when (reply.optString("type")) {
+                "contacts_list" -> "contacts_list"
+                "call_logs_history" -> "calls_history"
+                "gallery_list" -> "gallery_list"
+                "media_data" -> if (reply.optString("kind") == "thumb") {
+                    "gallery_thumb:${reply.optString("id")}"
+                } else null
+                else -> null
+            }
+            safeSend(reply.toString(), vaultKey = vKey)
         }
     }
 
@@ -938,7 +995,8 @@ class RemoteCompanionService : Service() {
                 put("type", "call_log_event")
                 put("item", item)
             }
-            svc.safeSend(payload.toString())
+            val callId = item.optString("id", System.currentTimeMillis().toString())
+            svc.safeSend(payload.toString(), vaultKey = "calls_event:$callId")
         }
 
         fun sendSmsEvent(item: JSONObject) {

@@ -1,8 +1,9 @@
-import type { ActivityLogEntry, ContactEntry, FileEntry, MediaItem, SmsEntry } from './types';
+import type { ActivityLogEntry, CallLogEntry, ContactEntry, FileEntry, MediaItem, SmsEntry } from './types';
 
 export interface PersistedDeviceData {
   mediaItems?: MediaItem[];
   contacts?: ContactEntry[];
+  callLogs?: CallLogEntry[];
   smsList?: SmsEntry[];
   activityLogs?: ActivityLogEntry[];
   currentPath?: string;
@@ -69,6 +70,7 @@ export async function saveDeviceDataPatch(
           ...prev,
           ...patch,
           ...(patch.mediaItems ? { mediaItems: patch.mediaItems.slice(0, 1500) } : {}),
+          ...(patch.callLogs ? { callLogs: patch.callLogs.slice(0, 500) } : {}),
           ...(patch.activityLogs ? { activityLogs: patch.activityLogs.slice(0, 300) } : {}),
           ...(patch.filesByPath
             ? { filesByPath: { ...(prev.filesByPath ?? {}), ...patch.filesByPath } }

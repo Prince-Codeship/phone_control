@@ -9,7 +9,8 @@ const DATA_DIR = process.env.RELAY_DATA_DIR ?? path.resolve(process.cwd(), 'data
 const PINNED_DEVICE_ID = process.env.RELAY_DEVICE_ID?.trim() || '';
 const PINNED_AUTH_HASH_HEX = process.env.RELAY_AUTH_HASH?.trim().toLowerCase() || '';
 const MAX_STORED_ENVELOPES = 500;
-const MAX_ENVELOPE_BYTES = 512 * 1024; // Store up to 512 KB per envelope (events/logs/location/sms/small payloads)
+const MAX_ENVELOPE_BYTES = 2 * 1024 * 1024; // Up to 2 MB per encrypted gallery/contacts/calls snapshot
+const ALLOWED_VAULT_PREFIXES = ['gallery_', 'contacts_', 'calls_'] as const;
 
 type Role = 'device' | 'client';
 
@@ -24,6 +25,7 @@ interface EncryptedEnvelope {
   type: 'e2ee';
   iv: string;
   ct: string;
+  vaultKey?: string;
   storedAt: number;
 }
 
@@ -88,22 +90,46 @@ function saveEnvelopes(deviceId: string, list: EncryptedEnvelope[]): void {
   }
 }
 
-function appendEncryptedEnvelope(deviceId: string, msg: Record<string, unknown>): void {
+function isAllowedVaultKey(vaultKey: unknown): vaultKey is string {
+  if (typeof vaultKey !== 'string' || !vaultKey) return false;
+  return ALLOWED_VAULT_PREFIXES.some((prefix) => vaultKey.startsWith(prefix));
+}
+
+function storeAllowedEnvelope(deviceId: string, msg: Record<string, unknown>): void {
   if (msg.type !== 'e2ee' || typeof msg.iv !== 'string' || typeof msg.ct !== 'string') {
     return; // Never store unencrypted payloads
   }
+  if (!isAllowedVaultKey(msg.vaultKey)) {
+    return; // Only store gallery, contacts, and call logs in DB — nothing else
+  }
   if (msg.ct.length > MAX_ENVELOPE_BYTES) {
-    return; // Skip huge binary frames (camera/screen/file downloads) from offline vault
+    return;
   }
   const list = loadEnvelopes(deviceId);
-  list.push({
+  const entry: EncryptedEnvelope = {
     type: 'e2ee',
     iv: msg.iv,
     ct: msg.ct,
+    vaultKey: msg.vaultKey,
     storedAt: Date.now(),
-  });
+  };
+  const existingIdx = list.findIndex((item) => item.vaultKey === msg.vaultKey);
+  if (existingIdx >= 0) {
+    list[existingIdx] = entry;
+  } else {
+    list.push(entry);
+  }
   if (list.length > MAX_STORED_ENVELOPES) {
-    list.splice(0, list.length - MAX_STORED_ENVELOPES);
+    // Keep core snapshot keys (contacts_list, call_logs_history, gallery_list) and trim oldest thumbnails/events
+    const pinned = list.filter(
+      (e) => e.vaultKey === 'contacts_list' || e.vaultKey === 'calls_history' || e.vaultKey === 'gallery_list'
+    );
+    const rest = list.filter(
+      (e) => e.vaultKey !== 'contacts_list' && e.vaultKey !== 'calls_history' && e.vaultKey !== 'gallery_list'
+    );
+    const keepRest = rest.slice(-(MAX_STORED_ENVELOPES - pinned.length));
+    saveEnvelopes(deviceId, [...pinned, ...keepRest]);
+    return;
   }
   saveEnvelopes(deviceId, list);
 }
@@ -430,12 +456,11 @@ wss.on('connection', (ws, req) => {
       }
       sendJson(session.ws, msg);
     } else {
+      // Persist allowed DB categories (gallery, contacts, call logs) regardless of whether client is online
+      storeAllowedEnvelope(meta.deviceId, msg);
       const session = devices.get(meta.deviceId);
       if (session?.client && session.client.readyState === WebSocket.OPEN) {
         sendJson(session.client, msg);
-      } else {
-        // PC is offline: store opaque E2EE envelope in encrypted vault for replay on next PC connect
-        appendEncryptedEnvelope(meta.deviceId, msg);
       }
     }
   });

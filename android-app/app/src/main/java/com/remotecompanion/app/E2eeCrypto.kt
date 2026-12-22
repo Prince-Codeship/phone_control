@@ -32,7 +32,7 @@ object E2eeCrypto {
         return SecretKeySpec(keyBytes, "AES")
     }
 
-    fun encryptEnvelope(plaintextJson: String, key: SecretKey): String {
+    fun encryptEnvelope(plaintextJson: String, key: SecretKey, vaultKey: String? = null): String {
         val iv = ByteArray(GCM_IV_BYTES)
         secureRandom.nextBytes(iv)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -42,6 +42,9 @@ object E2eeCrypto {
             put("type", "e2ee")
             put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             put("ct", Base64.encodeToString(ct, Base64.NO_WRAP))
+            if (!vaultKey.isNullOrBlank()) {
+                put("vaultKey", vaultKey)
+            }
         }.toString()
     }
 

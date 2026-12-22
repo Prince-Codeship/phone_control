@@ -259,6 +259,9 @@ export default function App() {
       if (saved.contacts && saved.contacts.length > 0) {
         setContacts((prev) => (prev.length === 0 ? saved.contacts! : prev));
       }
+      if (saved.callLogs && saved.callLogs.length > 0) {
+        setCallLogs((prev) => (prev.length === 0 ? saved.callLogs! : prev));
+      }
       if (saved.smsList && saved.smsList.length > 0) {
         setSmsList((prev) => (prev.length === 0 ? saved.smsList! : prev));
       }
@@ -786,11 +789,14 @@ export default function App() {
           case 'call_logs_history':
             setCallLogs(msg.items);
             setLoadingCalls(false);
+            void saveDeviceDataPatch(deviceId.trim(), { callLogs: msg.items });
             break;
           case 'call_log_event':
-            setCallLogs((prev) =>
-              [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 200)
-            );
+            setCallLogs((prev) => {
+              const next = [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 500);
+              void saveDeviceDataPatch(deviceId.trim(), { callLogs: next });
+              return next;
+            });
             break;
           case 'sms_history':
             setSmsList(msg.items);
