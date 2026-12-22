@@ -145,7 +145,15 @@ class MainActivity : AppCompatActivity() {
                     perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 }
             }
-            permissionLauncher.launch(perms.toTypedArray())
+            val pending = perms.filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (pending.isEmpty()) {
+                Toast.makeText(this, "All standard permissions already granted", Toast.LENGTH_SHORT).show()
+                updatePermissionSummary()
+            } else {
+                permissionLauncher.launch(pending.toTypedArray())
+            }
         }
 
         findViewById<Button>(R.id.grantAllFilesButton).setOnClickListener {
