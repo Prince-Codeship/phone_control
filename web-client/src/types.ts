@@ -140,6 +140,10 @@ export type ServerMessage =
   | { type: 'calendar_list'; items: CalendarEvent[] }
   | { type: 'apps_list'; items: InstalledApp[] }
   | { type: 'ring_ack'; ringing: boolean }
+  | { type: 'torch_ack'; blinking: boolean }
+  | { type: 'speak_ack'; ok: boolean; text?: string }
+  | { type: 'lock_state'; locked: boolean; method?: string }
+  | { type: 'intruder_photo'; dataBase64: string; timestamp: number }
   | { type: 'clipboard_ack'; ok: boolean }
   | { type: 'open_url_ack'; ok: boolean }
   | { type: 'screen_frame'; dataBase64: string; width: number; height: number }

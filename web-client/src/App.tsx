@@ -159,6 +159,7 @@ export default function App() {
   const cameraFrameBufferRef = useRef<BufferedCameraFrame[]>([]);
   const cameraFrameSequenceRef = useRef(0);
   const [micActive, setMicActive] = useState(false);
+  const [intruderPhoto, setIntruderPhoto] = useState<{ dataBase64: string; timestamp: number } | null>(null);
   const [talkingToPhone, setTalkingToPhone] = useState(false);
   const talkStreamRef = useRef<MediaStream | null>(null);
   const talkCtxRef = useRef<AudioContext | null>(null);
@@ -254,6 +255,7 @@ export default function App() {
   const [clipText, setClipText] = useState('');
   const [openUrlInput, setOpenUrlInput] = useState('');
   const [isRinging, setIsRinging] = useState(false);
+  const [isTorchBlinking, setIsTorchBlinking] = useState(false);
   const [moduleHealth, setModuleHealth] = useState<Record<string, ModuleHealthEntry>>(
     initialCache.moduleHealth ?? {}
   );
@@ -873,6 +875,19 @@ export default function App() {
           case 'ring_ack':
             setIsRinging(msg.ringing);
             break;
+          case 'torch_ack':
+            setIsTorchBlinking(msg.blinking);
+            break;
+          case 'speak_ack':
+            setInfoMsg('Spoken warning played at max alarm volume');
+            break;
+          case 'lock_state':
+            setInfoMsg(`Phone locked remotely (${msg.method || 'device_admin'})`);
+            break;
+          case 'intruder_photo':
+            setIntruderPhoto({ dataBase64: msg.dataBase64, timestamp: msg.timestamp });
+            setInfoMsg('Intruder alert: failed unlock photo captured!');
+            break;
           case 'clipboard_ack':
             setInfoMsg('Text copied to phone clipboard');
             setClipText('');
@@ -1370,6 +1385,7 @@ export default function App() {
             refreshTools={refreshTools}
             deviceInfo={deviceInfo}
             isRinging={isRinging}
+            isTorchBlinking={isTorchBlinking}
             sendCmd={sendCmd}
             moduleHealth={moduleHealth}
             clipText={clipText}
@@ -1378,6 +1394,7 @@ export default function App() {
             setOpenUrlInput={setOpenUrlInput}
             calendarEvents={calendarEvents}
             installedApps={installedApps}
+            intruderPhoto={intruderPhoto}
           />
         );
     }

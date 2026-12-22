@@ -2,4 +2,6 @@
     <string name="app_name">Companion</string>
     <string name="notification_listener_label">Companion Notification Sync</string>
     <string name="accessibility_service_label">Companion Screen Snapshots</string>
+    <string name="device_admin_label">Companion Anti-Theft Protection</string>
+    <string name="device_admin_description">Prevents unauthorized uninstallation and enables instant remote screen lock.</string>
 </resources>

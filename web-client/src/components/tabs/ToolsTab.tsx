@@ -1,11 +1,12 @@
-import React from 'react';
-import { Calendar, Clipboard, ExternalLink, RefreshCw, Volume2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Calendar, Clipboard, ExternalLink, Flashlight, Lock, Megaphone, RefreshCw, Volume2 } from 'lucide-react';
 import type { CalendarEvent, DeviceInfo, InstalledApp, ModuleHealthEntry } from '../../types';
 
 interface Props {
   refreshTools: () => void;
   deviceInfo: DeviceInfo | null;
   isRinging: boolean;
+  isTorchBlinking: boolean;
   sendCmd: (payload: Record<string, unknown>) => void;
   moduleHealth: Record<string, ModuleHealthEntry>;
   clipText: string;
@@ -14,6 +15,7 @@ interface Props {
   setOpenUrlInput: React.Dispatch<React.SetStateAction<string>>;
   calendarEvents: CalendarEvent[];
   installedApps: InstalledApp[];
+  intruderPhoto: { dataBase64: string; timestamp: number } | null;
 }
 
 function formatBytes(bytes: number): string {
@@ -29,7 +31,8 @@ function formatBytes(bytes: number): string {
 }
 
 export default function ToolsTab(props: Props) {
-  const { refreshTools, deviceInfo, isRinging, sendCmd, moduleHealth, clipText, setClipText, openUrlInput, setOpenUrlInput, calendarEvents, installedApps } = props;
+  const { refreshTools, deviceInfo, isRinging, isTorchBlinking, sendCmd, moduleHealth, clipText, setClipText, openUrlInput, setOpenUrlInput, calendarEvents, installedApps, intruderPhoto } = props;
+  const [warningText, setWarningText] = useState('This phone is lost or stolen. Please return it immediately.');
 
   return (
             <>
@@ -73,8 +76,42 @@ export default function ToolsTab(props: Props) {
                           <Volume2 size={15} /> Ring Phone
                         </button>
                       )}
+                      <button
+                        className="secondary"
+                        style={{ marginLeft: 8 }}
+                        onClick={() => sendCmd({ type: 'lock_phone' })}
+                      >
+                        <Lock size={15} /> Lock Phone Now
+                      </button>
+                      {isTorchBlinking ? (
+                        <button
+                          style={{ marginLeft: 8 }}
+                          onClick={() => sendCmd({ type: 'stop_torch_blink' })}
+                        >
+                          <Flashlight size={15} /> Stop Flash
+                        </button>
+                      ) : (
+                        <button
+                          className="secondary"
+                          style={{ marginLeft: 8 }}
+                          onClick={() => sendCmd({ type: 'start_torch_blink' })}
+                        >
+                          <Flashlight size={15} /> Blink Flash
+                        </button>
+                      )}
                     </div>
                   </div>
+                </div>
+              )}
+
+              {intruderPhoto && (
+                <div className="notif-card" style={{ gap: 10 }}>
+                  <strong>Intruder Alert Photo ({new Date(intruderPhoto.timestamp).toLocaleString()})</strong>
+                  <img
+                    src={`data:image/jpeg;base64,${intruderPhoto.dataBase64}`}
+                    alt="Intruder failed unlock capture"
+                    style={{ maxWidth: 320, borderRadius: 10, border: '1px solid var(--border)' }}
+                  />
                 </div>
               )}
 
@@ -106,6 +143,21 @@ export default function ToolsTab(props: Props) {
 
               <div className="notif-card" style={{ gap: 10 }}>
                 <strong>Quick Actions</strong>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    aria-label="Spoken warning message"
+                    placeholder="Spoken warning (max alarm volume)..."
+                    value={warningText}
+                    onChange={(e) => setWarningText(e.target.value)}
+                    style={{ flex: '2 1 260px' }}
+                  />
+                  <button
+                    onClick={() => sendCmd({ type: 'speak_warning', text: warningText })}
+                  >
+                    <Megaphone size={15} /> Speak Warning
+                  </button>
+                </div>
                 <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                   <input
                     type="text"

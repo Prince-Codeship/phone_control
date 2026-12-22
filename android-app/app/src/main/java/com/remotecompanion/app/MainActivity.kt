@@ -1,6 +1,7 @@
 package com.remotecompanion.app
 
 import android.Manifest
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -482,6 +483,24 @@ class MainActivity : AppCompatActivity() {
                 detail = "Disable 'Pause app activity if unused' in App Info",
                 granted = autoRevokeWhitelisted,
                 onFix = { openAppDetails() }
+            )
+        )
+
+        items.add(
+            PermissionItem(
+                title = "Device Admin (Block Uninstall & Lock)",
+                detail = "Prevents uninstall & allows instant remote lock",
+                granted = CompanionDeviceAdminReceiver.isActive(this),
+                onFix = {
+                    val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                        putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, CompanionDeviceAdminReceiver.getComponentName(this@MainActivity))
+                        putExtra(
+                            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                            "Protects Companion from being uninstalled and allows remote screen lock if your phone is lost."
+                        )
+                    }
+                    startActivity(intent)
+                }
             )
         )
 

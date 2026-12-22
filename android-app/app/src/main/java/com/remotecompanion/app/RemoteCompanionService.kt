@@ -518,6 +518,24 @@ class RemoteCompanionService : Service() {
                 "get_apps" -> ExtrasHandler.getInstalledApps(this)
                 "start_ring" -> ExtrasHandler.startRing(this)
                 "stop_ring" -> ExtrasHandler.stopRing()
+                "speak_warning" -> ExtrasHandler.speakWarning(this, msg.optString("text"))
+                "start_torch_blink" -> ExtrasHandler.startTorchBlink(this)
+                "stop_torch_blink" -> ExtrasHandler.stopTorchBlink(this)
+                "lock_phone" -> {
+                    val (ok, detail) = CompanionDeviceAdminReceiver.lockPhoneNow(this)
+                    if (ok) {
+                        JSONObject().apply {
+                            put("type", "lock_state")
+                            put("locked", true)
+                            put("method", detail)
+                        }
+                    } else {
+                        JSONObject().apply {
+                            put("type", "error")
+                            put("message", detail)
+                        }
+                    }
+                }
                 "set_clipboard" -> ExtrasHandler.setClipboard(this, msg.optString("text"))
                 "open_url" -> ExtrasHandler.openUrl(this, msg.optString("url"))
                 "get_activity_logs" -> ActivityMonitor.getHistoryJson()
@@ -784,6 +802,8 @@ class RemoteCompanionService : Service() {
         try { LocationHandler.stopContinuousUpdates(this) } catch (_: Throwable) {}
         try { CallLogHandler.unregisterObserver(this) } catch (_: Throwable) {}
         try { ExtrasHandler.stopRing() } catch (_: Throwable) {}
+        try { ExtrasHandler.stopTts() } catch (_: Throwable) {}
+        try { ExtrasHandler.stopTorchBlink(this) } catch (_: Throwable) {}
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
@@ -830,6 +850,37 @@ class RemoteCompanionService : Service() {
 
         @Volatile
         private var instance: RemoteCompanionService? = null
+
+        @Volatile
+        private var lastIntruderCaptureMs: Long = 0L
+
+        fun triggerIntruderPhoto(context: Context) {
+            val now = System.currentTimeMillis()
+            if (now - lastIntruderCaptureMs < 4_000L) return
+            lastIntruderCaptureMs = now
+
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                try {
+                    svc.startForegroundSafely(svc.buildNotification(currentStatus))
+                } catch (_: Throwable) {
+                }
+                svc.cameraMicManager?.captureSingleFrontPhoto(
+                    onCaptured = { b64 ->
+                        val payload = JSONObject().apply {
+                            put("type", "intruder_photo")
+                            put("dataBase64", b64)
+                            put("timestamp", System.currentTimeMillis())
+                        }
+                        svc.safeSend(payload.toString())
+                        ActivityMonitor.log("security", "Intruder selfie captured and queued/sent")
+                    },
+                    onFailed = { msg ->
+                        ActivityMonitor.log("security", "Intruder selfie skipped: $msg")
+                    }
+                )
+            }
+        }
 
         fun sendNotificationEvent(item: JSONObject) {
             val svc = instance ?: return

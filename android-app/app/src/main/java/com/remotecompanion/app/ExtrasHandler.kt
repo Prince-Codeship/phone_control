@@ -8,7 +8,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.ConnectivityManager
@@ -22,14 +25,31 @@ import android.os.Looper
 import android.os.StatFs
 import android.provider.CalendarContract
 import android.provider.ContactsContract
+import android.speech.tts.TextToSpeech
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 object ExtrasHandler {
 
     private var activeRingtone: Ringtone? = null
+    private var tts: TextToSpeech? = null
+    @Volatile
+    private var isTorchBlinking = false
+    private var torchCameraId: String? = null
+    private var torchState = false
+    private var torchRunnable: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun maximizeAlarmVolume(context: Context) {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val maxAlarm = am.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            am.setStreamVolume(AudioManager.STREAM_ALARM, maxAlarm, 0)
+        } catch (_: Exception) {
+        }
+    }
 
     fun getDeviceStatus(context: Context, shareLevel: String): JSONObject {
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -65,6 +85,7 @@ object ExtrasHandler {
             put("storageFreeBytes", freeBytes)
             put("shareLevel", shareLevel)
             put("isRinging", activeRingtone?.isPlaying == true)
+            put("isTorchBlinking", isTorchBlinking)
         }
     }
 
@@ -198,6 +219,7 @@ object ExtrasHandler {
     fun startRing(context: Context): JSONObject {
         mainHandler.post {
             try {
+                maximizeAlarmVolume(context)
                 activeRingtone?.stop()
                 val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                     ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
@@ -208,6 +230,9 @@ object ExtrasHandler {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ringtone.isLooping = true
+                }
                 ringtone.play()
                 activeRingtone = ringtone
             } catch (_: Exception) {
@@ -216,6 +241,118 @@ object ExtrasHandler {
         return JSONObject().apply {
             put("type", "ring_ack")
             put("ringing", true)
+        }
+    }
+
+    fun speakWarning(context: Context, message: String): JSONObject {
+        val textToSpeak = message.trim().ifEmpty {
+            "This phone is lost or stolen. Please return it immediately."
+        }
+        mainHandler.post {
+            try {
+                maximizeAlarmVolume(context)
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+
+                val existing = tts
+                if (existing != null) {
+                    existing.setAudioAttributes(attrs)
+                    existing.speak(textToSpeak, TextToSpeech.QUEUE_FLUSH, null, "companion_warning")
+                } else {
+                    var created: TextToSpeech? = null
+                    created = TextToSpeech(context.applicationContext) { status ->
+                        if (status == TextToSpeech.SUCCESS) {
+                            try {
+                                created?.language = Locale.getDefault()
+                                created?.setAudioAttributes(attrs)
+                                created?.speak(textToSpeak, TextToSpeech.QUEUE_FLUSH, null, "companion_warning")
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    tts = created
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return JSONObject().apply {
+            put("type", "speak_ack")
+            put("ok", true)
+            put("text", textToSpeak)
+        }
+    }
+
+    fun stopTts() {
+        mainHandler.post {
+            try {
+                tts?.stop()
+                tts?.shutdown()
+            } catch (_: Exception) {
+            }
+            tts = null
+        }
+    }
+
+    fun startTorchBlink(context: Context): JSONObject {
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return error("Camera service unavailable")
+        val camId = try {
+            cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        } catch (e: Exception) {
+            return error("Cannot access camera flash: ${e.message}")
+        } ?: return error("No flashlight available on device")
+
+        stopTorchBlink(context)
+        torchCameraId = camId
+        isTorchBlinking = true
+        torchState = false
+
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!isTorchBlinking) return
+                torchState = !torchState
+                try {
+                    cm.setTorchMode(camId, torchState)
+                } catch (_: Exception) {
+                    isTorchBlinking = false
+                    return
+                }
+                mainHandler.postDelayed(this, 350L)
+            }
+        }
+        torchRunnable = runnable
+        mainHandler.post(runnable)
+
+        return JSONObject().apply {
+            put("type", "torch_ack")
+            put("blinking", true)
+        }
+    }
+
+    fun stopTorchBlink(context: Context): JSONObject {
+        isTorchBlinking = false
+        torchRunnable?.let { mainHandler.removeCallbacks(it) }
+        torchRunnable = null
+        val camId = torchCameraId
+        if (camId != null) {
+            try {
+                val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                cm?.setTorchMode(camId, false)
+            } catch (_: Exception) {
+            }
+        }
+        torchState = false
+        return JSONObject().apply {
+            put("type", "torch_ack")
+            put("blinking", false)
         }
     }
 

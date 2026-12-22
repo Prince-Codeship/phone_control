@@ -22,6 +22,7 @@ import android.os.HandlerThread
 import android.util.Base64
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class CameraMicManager(
     private val context: Context,
@@ -156,6 +157,136 @@ class CameraMicManager(
         } catch (e: Exception) {
             stopCamera()
             onError("Cannot open camera: ${e.message}")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun captureSingleFrontPhoto(
+        onCaptured: (dataBase64: String) -> Unit,
+        onFailed: (message: String) -> Unit
+    ) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            onFailed("Camera permission not granted on phone")
+            return
+        }
+        if (isCameraActive) {
+            onFailed("Live camera stream already active")
+            return
+        }
+
+        stopCamera()
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameraId = cm.cameraIdList.firstOrNull { id ->
+            cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+                CameraCharacteristics.LENS_FACING_FRONT
+        } ?: cm.cameraIdList.firstOrNull()
+
+        if (cameraId == null) {
+            onFailed("No front camera available")
+            return
+        }
+
+        val thread = HandlerThread("CompanionIntruderCamera").apply { start() }
+        cameraThread = thread
+        val handler = Handler(thread.looper)
+        val done = AtomicBoolean(false)
+
+        val reader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2)
+        imageReader = reader
+        reader.setOnImageAvailableListener({ r ->
+            val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                if (done.compareAndSet(false, true)) {
+                    val buf = img.planes[0].buffer
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    handler.post { stopCamera() }
+                    onCaptured(b64)
+                }
+            } catch (e: Exception) {
+                if (done.compareAndSet(false, true)) {
+                    handler.post { stopCamera() }
+                    onFailed("Intruder photo read failed: ${e.message}")
+                }
+            } finally {
+                img.close()
+            }
+        }, handler)
+
+        handler.postDelayed({
+            if (done.compareAndSet(false, true)) {
+                stopCamera()
+                onFailed("Intruder camera capture timed out")
+            }
+        }, 6_000L)
+
+        try {
+            cm.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    if (done.get()) {
+                        try { device.close() } catch (_: Exception) {}
+                        return
+                    }
+                    cameraDevice = device
+                    try {
+                        val req = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.JPEG_QUALITY, 75.toByte())
+                        }
+                        @Suppress("DEPRECATION")
+                        device.createCaptureSession(
+                            listOf(reader.surface),
+                            object : CameraCaptureSession.StateCallback() {
+                                override fun onConfigured(session: CameraCaptureSession) {
+                                    captureSession = session
+                                    try {
+                                        session.capture(req.build(), null, handler)
+                                    } catch (e: Exception) {
+                                        if (done.compareAndSet(false, true)) {
+                                            stopCamera()
+                                            onFailed("Intruder capture failed: ${e.message}")
+                                        }
+                                    }
+                                }
+
+                                override fun onConfigureFailed(session: CameraCaptureSession) {
+                                    if (done.compareAndSet(false, true)) {
+                                        stopCamera()
+                                        onFailed("Intruder camera session failed")
+                                    }
+                                }
+                            },
+                            handler
+                        )
+                    } catch (e: Exception) {
+                        if (done.compareAndSet(false, true)) {
+                            stopCamera()
+                            onFailed("Intruder preview error: ${e.message}")
+                        }
+                    }
+                }
+
+                override fun onDisconnected(device: CameraDevice) {
+                    if (done.compareAndSet(false, true)) {
+                        stopCamera()
+                    }
+                }
+
+                override fun onError(device: CameraDevice, error: Int) {
+                    if (done.compareAndSet(false, true)) {
+                        stopCamera()
+                        onFailed("Intruder camera error code $error")
+                    }
+                }
+            }, handler)
+        } catch (e: Exception) {
+            if (done.compareAndSet(false, true)) {
+                stopCamera()
+                onFailed("Cannot open intruder camera: ${e.message}")
+            }
         }
     }
 
