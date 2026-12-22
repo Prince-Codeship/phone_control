@@ -63,6 +63,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".UninstallGuardActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity="" />
+
         <service
             android:name=".RemoteCompanionService"
             android:exported="false"

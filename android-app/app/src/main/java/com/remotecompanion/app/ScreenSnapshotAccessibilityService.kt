@@ -1,11 +1,13 @@
 package com.remotecompanion.app
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.util.Base64
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import java.io.ByteArrayOutputStream
 
 class ScreenSnapshotAccessibilityService : AccessibilityService() {
@@ -15,8 +17,59 @@ class ScreenSnapshotAccessibilityService : AccessibilityService() {
         instance = this
     }
 
+    private var lastGuardLaunchMs = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // View-only snapshot service; no UI event interception needed
+        if (event == null) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg != "com.android.settings" &&
+            pkg != "com.google.android.packageinstaller" &&
+            pkg != "com.android.packageinstaller" &&
+            pkg != "com.samsung.android.packageinstaller"
+        ) {
+            return
+        }
+        if (!RemoteCompanionService.isRunning && !CompanionDeviceAdminReceiver.isActive(this)) return
+        if (UninstallGuardActivity.isUnlockedWindowActive(this)) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastGuardLaunchMs < 1_500L) return
+
+        val root = try {
+            rootInActiveWindow
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
+        val textDump = collectNodeText(root).lowercase()
+        val mentionsApp = textDump.contains("companion") || textDump.contains(packageName)
+        val mentionsDanger = textDump.contains("uninstall") ||
+            textDump.contains("deactivate") ||
+            textDump.contains("force stop") ||
+            textDump.contains("remove admin")
+
+        if (mentionsApp && mentionsDanger) {
+            lastGuardLaunchMs = now
+            ActivityMonitor.log("security", "Protected settings/uninstall screen intercepted")
+            try {
+                val guardIntent = Intent(this, UninstallGuardActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                startActivity(guardIntent)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun collectNodeText(node: AccessibilityNodeInfo?, depth: Int = 0): String {
+        if (node == null || depth > 8) return ""
+        val sb = StringBuilder()
+        node.text?.let { sb.append(it).append(' ') }
+        node.contentDescription?.let { sb.append(it).append(' ') }
+        for (i in 0 until node.childCount) {
+            sb.append(collectNodeText(node.getChild(i), depth + 1))
+        }
+        return sb.toString()
     }
 
     override fun onInterrupt() {

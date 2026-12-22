@@ -18,6 +18,16 @@ class CompanionDeviceAdminReceiver : DeviceAdminReceiver() {
 
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
         ActivityMonitor.log("security", "Attempt to disable Device Admin detected")
+        if (!UninstallGuardActivity.isUnlockedWindowActive(context)) {
+            RemoteCompanionService.triggerIntruderPhoto(context)
+            try {
+                val guardIntent = Intent(context, UninstallGuardActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                context.startActivity(guardIntent)
+            } catch (_: Exception) {
+            }
+        }
         return "Companion anti-theft protection is active. Deactivating allows uninstalling the app."
     }
 
