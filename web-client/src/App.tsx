@@ -34,7 +34,7 @@ import {
   deriveRelayAuthToken,
   encryptEnvelope,
 } from './e2ee';
-import { loadDeviceGallery, saveDeviceGallery } from './galleryStore';
+import { loadDeviceData, saveDeviceDataPatch } from './deviceStore';
 
 const STORAGE_ROOT = '/storage/emulated/0';
 
@@ -242,16 +242,35 @@ export default function App() {
     const id = deviceId.trim();
     if (!id) return;
     let cancelled = false;
-    void loadDeviceGallery(id).then((saved) => {
-      if (cancelled || saved.length === 0) return;
-      setMediaItems((prev) => {
-        if (prev.length === 0) return saved;
-        const thumbMap = new Map(saved.filter((m) => m.thumbBase64).map((m) => [m.id, m.thumbBase64]));
-        const merged = prev.map((m) => ({ ...m, thumbBase64: m.thumbBase64 ?? thumbMap.get(m.id) }));
-        const prevIds = new Set(prev.map((m) => m.id));
-        const extra = saved.filter((m) => !prevIds.has(m.id));
-        return [...merged, ...extra];
-      });
+    void loadDeviceData(id).then((saved) => {
+      if (cancelled) return;
+      if (saved.mediaItems && saved.mediaItems.length > 0) {
+        setMediaItems((prev) => {
+          if (prev.length === 0) return saved.mediaItems!;
+          const thumbMap = new Map(
+            saved.mediaItems!.filter((m) => m.thumbBase64).map((m) => [m.id, m.thumbBase64])
+          );
+          const merged = prev.map((m) => ({ ...m, thumbBase64: m.thumbBase64 ?? thumbMap.get(m.id) }));
+          const prevIds = new Set(prev.map((m) => m.id));
+          const extra = saved.mediaItems!.filter((m) => !prevIds.has(m.id));
+          return [...merged, ...extra];
+        });
+      }
+      if (saved.contacts && saved.contacts.length > 0) {
+        setContacts((prev) => (prev.length === 0 ? saved.contacts! : prev));
+      }
+      if (saved.smsList && saved.smsList.length > 0) {
+        setSmsList((prev) => (prev.length === 0 ? saved.smsList! : prev));
+      }
+      if (saved.currentPath) {
+        setCurrentPath(saved.currentPath);
+        const savedFiles = saved.filesByPath?.[saved.currentPath];
+        if (savedFiles && savedFiles.length > 0) {
+          setFiles((prev) => (prev.length === 0 ? savedFiles : prev));
+        }
+      } else if (saved.filesByPath?.[STORAGE_ROOT]?.length) {
+        setFiles((prev) => (prev.length === 0 ? saved.filesByPath![STORAGE_ROOT] : prev));
+      }
     });
     return () => {
       cancelled = true;
@@ -676,6 +695,10 @@ export default function App() {
             setCurrentPath(msg.path);
             setFiles(msg.entries);
             setLoadingFiles(false);
+            void saveDeviceDataPatch(deviceId.trim(), {
+              currentPath: msg.path,
+              filesByPath: { [msg.path]: msg.entries },
+            });
             break;
           case 'file_data':
             triggerBase64Download(msg.dataBase64, msg.name, msg.mimeType);
@@ -696,7 +719,7 @@ export default function App() {
               }));
               const olderSaved = prev.filter((m) => !incomingIds.has(m.id));
               mergedForQueue = [...merged, ...olderSaved];
-              void saveDeviceGallery(deviceId.trim(), mergedForQueue);
+              void saveDeviceDataPatch(deviceId.trim(), { mediaItems: mergedForQueue });
               return mergedForQueue;
             });
             setLoadingGallery(false);
@@ -711,7 +734,7 @@ export default function App() {
             const incoming = msg.item;
             setMediaItems((prev) => {
               const next = [incoming, ...prev.filter((m) => m.id !== incoming.id)];
-              void saveDeviceGallery(deviceId.trim(), next);
+              void saveDeviceDataPatch(deviceId.trim(), { mediaItems: next });
               return next;
             });
             if (!incoming.thumbBase64) {
@@ -726,7 +749,7 @@ export default function App() {
                 const next = prev.map((m) =>
                   m.id === msg.id ? { ...m, thumbBase64: msg.dataBase64 } : m
                 );
-                void saveDeviceGallery(deviceId.trim(), next);
+                void saveDeviceDataPatch(deviceId.trim(), { mediaItems: next });
                 return next;
               });
               pumpThumbQueue(ws);
@@ -769,29 +792,39 @@ export default function App() {
           case 'sms_history':
             setSmsList(msg.items);
             setLoadingSms(false);
+            void saveDeviceDataPatch(deviceId.trim(), { smsList: msg.items });
             break;
           case 'sms_event':
-            setSmsList((prev) => [msg.item, ...prev].slice(0, 200));
+            setSmsList((prev) => {
+              const next = [msg.item, ...prev].slice(0, 200);
+              void saveDeviceDataPatch(deviceId.trim(), { smsList: next });
+              return next;
+            });
             break;
           case 'sms_sent_ack':
             if (msg.ok) {
               setInfoMsg(`Text sent to ${msg.address}`);
               setSmsBody('');
-              setSmsList((prev) => [
-                {
-                  id: `sent_${msg.date}`,
-                  address: msg.address,
-                  body: msg.body,
-                  date: msg.date,
-                  box: 'sent',
-                },
-                ...prev,
-              ]);
+              setSmsList((prev) => {
+                const next = [
+                  {
+                    id: `sent_${msg.date}`,
+                    address: msg.address,
+                    body: msg.body,
+                    date: msg.date,
+                    box: 'sent' as const,
+                  },
+                  ...prev,
+                ];
+                void saveDeviceDataPatch(deviceId.trim(), { smsList: next });
+                return next;
+              });
             }
             break;
           case 'contacts_list':
             setContacts(msg.items);
             setLoadingContacts(false);
+            void saveDeviceDataPatch(deviceId.trim(), { contacts: msg.items });
             break;
           case 'calendar_list':
             setCalendarEvents(msg.items);
