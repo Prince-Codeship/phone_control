@@ -142,10 +142,19 @@ class CameraMicManager(
 
                 override fun onError(device: CameraDevice, error: Int) {
                     stopCamera()
-                    onError("Camera error code $error (Android may block background camera start)")
+                    val reason = when (error) {
+                        CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "Camera in use by another app"
+                        CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE -> "Max cameras already in use"
+                        CameraDevice.StateCallback.ERROR_CAMERA_DISABLED -> "Camera blocked by Android background policy (grant Display Over Other Apps)"
+                        CameraDevice.StateCallback.ERROR_CAMERA_DEVICE -> "Camera hardware/device error"
+                        CameraDevice.StateCallback.ERROR_CAMERA_SERVICE -> "Android camera service error"
+                        else -> "Camera error code $error"
+                    }
+                    onError(reason)
                 }
             }, handler)
         } catch (e: Exception) {
+            stopCamera()
             onError("Cannot open camera: ${e.message}")
         }
     }

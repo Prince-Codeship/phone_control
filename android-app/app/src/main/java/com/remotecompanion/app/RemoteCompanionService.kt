@@ -674,6 +674,7 @@ class RemoteCompanionService : Service() {
                 put("message", "Camera streaming requires Full (Mid) level on phone")
             }
         }
+        startForegroundSafely(buildNotification(currentStatus))
         cameraMicManager?.startCamera(facing)
         ActivityMonitor.log("camera", "Camera stream started ($facing)")
         return JSONObject().apply {
@@ -690,6 +691,7 @@ class RemoteCompanionService : Service() {
                 put("message", "Microphone streaming requires Full (Mid) level on phone")
             }
         }
+        startForegroundSafely(buildNotification(currentStatus))
         cameraMicManager?.startMic()
         ActivityMonitor.log("mic", "Microphone stream started")
         return JSONObject().apply {

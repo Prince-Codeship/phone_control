@@ -433,6 +433,36 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
+        val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(this)
+        } else true
+        items.add(
+            PermissionItem(
+                title = "Display Over Other Apps",
+                detail = "Keeps background camera/mic allowed on Android 14+",
+                granted = overlayOk,
+                onFix = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                            data = Uri.parse("package:$packageName")
+                        })
+                    }
+                }
+            )
+        )
+
+        val autoRevokeWhitelisted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            packageManager.isAutoRevokeWhitelisted
+        } else true
+        items.add(
+            PermissionItem(
+                title = "Keep Permissions When Unused",
+                detail = "Disable 'Pause app activity if unused' in App Info",
+                granted = autoRevokeWhitelisted,
+                onFix = { openAppDetails() }
+            )
+        )
+
         return items
     }
 
