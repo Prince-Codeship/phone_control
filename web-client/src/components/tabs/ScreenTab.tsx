@@ -23,9 +23,13 @@ export default function ScreenTab({
           Screen Snapshots ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
         </h2>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span className={`pill ${screenStreaming ? 'ok' : 'warn'}`}>
+          <span className={`pill ${screenStreaming && screenFrame ? 'ok' : screenStreaming ? 'warn' : ''}`}>
             <span className="dot" />
-            {screenStreaming ? '1 FPS Live' : 'Paused'}
+            {screenStreaming && screenFrame
+              ? '1 FPS Live'
+              : screenStreaming
+                ? 'Waiting for response...'
+                : 'Paused'}
           </span>
           {canScreen && (
             screenStreaming ? (

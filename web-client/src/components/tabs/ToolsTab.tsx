@@ -7,6 +7,8 @@ interface Props {
   deviceInfo: DeviceInfo | null;
   isRinging: boolean;
   isTorchBlinking: boolean;
+  phoneLocked: boolean;
+  warningSpoken: boolean;
   sendCmd: (payload: Record<string, unknown>) => void;
   moduleHealth: Record<string, ModuleHealthEntry>;
   clipText: string;
@@ -31,7 +33,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function ToolsTab(props: Props) {
-  const { refreshTools, deviceInfo, isRinging, isTorchBlinking, sendCmd, moduleHealth, clipText, setClipText, openUrlInput, setOpenUrlInput, calendarEvents, installedApps, intruderPhoto } = props;
+  const { refreshTools, deviceInfo, isRinging, isTorchBlinking, phoneLocked, warningSpoken, sendCmd, moduleHealth, clipText, setClipText, openUrlInput, setOpenUrlInput, calendarEvents, installedApps, intruderPhoto } = props;
   const [warningText, setWarningText] = useState('This phone is lost or stolen. Please return it immediately.');
 
   return (
@@ -65,7 +67,25 @@ export default function ToolsTab(props: Props) {
                     </div>
                   </div>
                   <div className="stat-card">
-                    <div className="stat-label">Find my phone</div>
+                    <div className="stat-label">Find my phone &amp; Anti-Theft</div>
+                    <div className="status-group" style={{ marginTop: 6, marginBottom: 6 }}>
+                      <span className={`pill ${isRinging ? 'ok' : ''}`}>
+                        <span className="dot" /> Ring: {isRinging ? 'ACTIVE' : 'OFF'}
+                      </span>
+                      <span className={`pill ${isTorchBlinking ? 'ok' : ''}`}>
+                        <span className="dot" /> Flash: {isTorchBlinking ? 'BLINKING' : 'OFF'}
+                      </span>
+                      {phoneLocked && (
+                        <span className="pill ok">
+                          <span className="dot" /> Lock: CONFIRMED
+                        </span>
+                      )}
+                      {warningSpoken && (
+                        <span className="pill ok">
+                          <span className="dot" /> Warning: PLAYED
+                        </span>
+                      )}
+                    </div>
                     <div style={{ marginTop: 6 }}>
                       {isRinging ? (
                         <button onClick={() => sendCmd({ type: 'stop_ring' })}>

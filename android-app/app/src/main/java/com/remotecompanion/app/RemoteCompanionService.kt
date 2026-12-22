@@ -180,6 +180,13 @@ class RemoteCompanionService : Service() {
                     put("message", errMsg)
                 }
                 safeSend(err.toString())
+            },
+            onSpeakerStatus = { playing ->
+                val state = JSONObject().apply {
+                    put("type", "speaker_state")
+                    put("active", playing)
+                }
+                safeSend(state.toString())
             }
         )
 

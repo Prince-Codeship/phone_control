@@ -28,7 +28,8 @@ class CameraMicManager(
     private val context: Context,
     private val onCameraFrame: (dataBase64: String, facing: String) -> Unit,
     private val onMicChunk: (dataBase64: String, sampleRate: Int) -> Unit,
-    private val onError: (message: String) -> Unit
+    private val onError: (message: String) -> Unit,
+    private val onSpeakerStatus: ((playing: Boolean) -> Unit)? = null
 ) {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
@@ -49,6 +50,7 @@ class CameraMicManager(
     private var audioTrack: AudioTrack? = null
     private var speakerSampleRate = 0
     private var speakerUsage = -1
+    private var lastSpeakerAckMs = 0L
     private val speakerExecutor = Executors.newSingleThreadExecutor()
 
     @SuppressLint("MissingPermission")
@@ -449,7 +451,14 @@ class CameraMicManager(
                     speakerSampleRate = safeRate
                     speakerUsage = targetUsage
                 }
-                track.write(pcm, 0, pcm.size)
+                val written = track.write(pcm, 0, pcm.size)
+                if (written > 0) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastSpeakerAckMs >= 900L) {
+                        lastSpeakerAckMs = now
+                        onSpeakerStatus?.invoke(true)
+                    }
+                }
             } catch (e: Exception) {
                 onError("Speaker playback error: ${e.message}")
             }
@@ -468,6 +477,8 @@ class CameraMicManager(
             audioTrack = null
             speakerSampleRate = 0
             speakerUsage = -1
+            lastSpeakerAckMs = 0L
+            onSpeakerStatus?.invoke(false)
         }
     }
 

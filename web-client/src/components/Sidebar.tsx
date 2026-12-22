@@ -5,7 +5,6 @@ import {
   Bell,
   Camera,
   Folder,
-  Film,
   Image as ImageIcon,
   MapPin,
   MessageSquare,
@@ -57,7 +56,6 @@ export default function Sidebar({
   const moreTabs: Tab[] = [
     'screen',
     'camera',
-    'smooth-video',
     'location',
     'tools',
     'storage',
@@ -123,7 +121,6 @@ export default function Sidebar({
         <div className="nav-section">Remote Control</div>
         {navButton('screen', 'Screen & Touch', <Monitor size={17} />)}
         {navButton('camera', 'Camera & Mic', <Camera size={17} />)}
-        {navButton('smooth-video', 'Smooth Video', <Film size={17} />)}
 
         <div className="nav-section">Data &amp; Messages</div>
         {navButton('gallery', 'Gallery', <ImageIcon size={17} />, mediaItems.length)}
@@ -194,7 +191,6 @@ export default function Sidebar({
             </header>
             <nav className="mobile-more-grid" aria-label="More pages">
               {navButton('camera', 'Camera & mic', <Camera size={20} />)}
-              {navButton('smooth-video', 'Smooth video', <Film size={20} />)}
               {navButton('location', 'Live map', <MapPin size={20} />)}
               {navButton('tools', 'Device tools', <BatteryCharging size={20} />)}
               {navButton('storage', 'Storage', <Folder size={20} />, files.length)}

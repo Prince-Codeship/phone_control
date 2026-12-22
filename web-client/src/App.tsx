@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Download, Settings, Smartphone, X } from 'lucide-react';
 import type {
   ActivityLogEntry,
-  BufferedCameraFrame,
   CalendarEvent,
   CallLogEntry,
   ContactEntry,
@@ -19,7 +18,6 @@ import type {
 import type { GalleryFilter, Tab } from './components/tabs/Tab';
 import ActivityTab from './components/tabs/ActivityTab';
 import CameraTab from './components/tabs/CameraTab';
-import SmoothVideoTab from './components/tabs/SmoothVideoTab';
 import ScreenTab from './components/tabs/ScreenTab';
 import GalleryTab from './components/tabs/GalleryTab';
 import StorageTab from './components/tabs/StorageTab';
@@ -38,12 +36,6 @@ import {
 } from './e2ee';
 
 const STORAGE_ROOT = '/storage/emulated/0';
-interface BufferedMicChunk {
-  id: number;
-  dataBase64: string;
-  receivedAt: number;
-  sampleRate: number;
-}
 
 function triggerBase64Download(base64: string, filename: string, mimeType: string): void {
   const byteChars = atob(base64);
@@ -58,40 +50,6 @@ function triggerBase64Download(base64: string, filename: string, mimeType: strin
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
-}
-
-interface SessionCache {
-  deviceInfo?: DeviceInfo | null;
-  activityLogs?: ActivityLogEntry[];
-  notifications?: PhoneNotification[];
-  callLogs?: CallLogEntry[];
-  smsList?: SmsEntry[];
-  contacts?: ContactEntry[];
-  location?: PhoneLocation | null;
-  calendarEvents?: CalendarEvent[];
-  installedApps?: InstalledApp[];
-  files?: FileEntry[];
-  currentPath?: string;
-  mediaItems?: MediaItem[];
-  moduleHealth?: Record<string, ModuleHealthEntry>;
-}
-
-function readCache(deviceId: string): SessionCache {
-  try {
-    const raw = localStorage.getItem(`mrc_cache_${deviceId}`);
-    return raw ? (JSON.parse(raw) as SessionCache) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeCache(deviceId: string, patch: Partial<SessionCache>): void {
-  try {
-    const prev = readCache(deviceId);
-    localStorage.setItem(`mrc_cache_${deviceId}`, JSON.stringify({ ...prev, ...patch }));
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 function createRequestId(): string {
@@ -120,19 +78,17 @@ export default function App() {
   const [deviceId, setDeviceId] = useState(getInitialDeviceId);
   const [token, setToken] = useState(getInitialToken);
 
-  const initialId = useMemo(getInitialDeviceId, []);
-  const initialCache = useMemo(() => readCache(initialId), [initialId]);
-
   const [relayConnected, setRelayConnected] = useState(false);
   const [relayConnecting, setRelayConnecting] = useState(false);
   const [deviceOnline, setDeviceOnline] = useState(false);
-  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(initialCache.deviceInfo ?? null);
+  const [deviceInfo, setDeviceInfo] = useState<DeviceInfo | null>(null);
   const [showSettings, setShowSettings] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<Tab>(
-    () => (sessionStorage.getItem('mrc_active_tab') as Tab | null) || 'terminal'
-  );
+  const [activeTab, setActiveTab] = useState<Tab>(() => {
+    const saved = sessionStorage.getItem('mrc_active_tab');
+    return saved && saved !== 'smooth-video' ? (saved as Tab) : 'terminal';
+  });
   const activeTabRef = useRef<Tab>(activeTab);
 
   useEffect(() => {
@@ -156,56 +112,37 @@ export default function App() {
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<'back' | 'front'>('back');
   const [cameraFrame, setCameraFrame] = useState<string | null>(null);
-  const cameraFrameBufferRef = useRef<BufferedCameraFrame[]>([]);
-  const cameraFrameSequenceRef = useRef(0);
   const [micActive, setMicActive] = useState(false);
+  const [micConfirmed, setMicConfirmed] = useState(false);
+  const lastMicChunkAtRef = useRef(0);
   const [intruderPhoto, setIntruderPhoto] = useState<{ dataBase64: string; timestamp: number } | null>(null);
   const [talkingToPhone, setTalkingToPhone] = useState(false);
+  const [speakerConfirmed, setSpeakerConfirmed] = useState(false);
+  const lastSpeakerAckAtRef = useRef(0);
   const talkStreamRef = useRef<MediaStream | null>(null);
   const talkCtxRef = useRef<AudioContext | null>(null);
   const talkProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const talkSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
-  const [smoothVideoDelaySeconds, setSmoothVideoDelaySeconds] = useState(10);
-  const [smoothCameraBufferReady, setSmoothCameraBufferReady] = useState(false);
-  const [smoothAudioSyncReady, setSmoothAudioSyncReady] = useState(false);
-  const cameraActiveRef = useRef(false);
-  const smoothCameraBufferReadyRef = useRef(false);
-  const smoothVideoDelayRef = useRef(smoothVideoDelaySeconds);
-  const micChunkBufferRef = useRef<BufferedMicChunk[]>([]);
-  const micChunkSequenceRef = useRef(0);
-  const micPlaybackCursorRef = useRef(0);
-  const lastAudioDrainAtRef = useRef(0);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const nextPlayTimeRef = useRef<number>(0);
-  const delayedAudioSourcesRef = useRef(new Set<{ source: AudioBufferSourceNode; gain: GainNode }>());
 
   useEffect(() => {
     activeTabRef.current = activeTab;
-    smoothVideoDelayRef.current = smoothVideoDelaySeconds;
-    const frames = cameraFrameBufferRef.current;
-    const spanSeconds = frames.length > 1
-      ? (frames[frames.length - 1].receivedAt - frames[0].receivedAt) / 1000
-      : 0;
-    const ready = cameraActiveRef.current && spanSeconds >= smoothVideoDelaySeconds;
-    smoothCameraBufferReadyRef.current = ready;
-    setSmoothCameraBufferReady(ready);
-  }, [activeTab, smoothVideoDelaySeconds]);
+  }, [activeTab]);
 
   // Activity Terminal state
-  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(
-    initialCache.activityLogs ?? []
-  );
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>([]);
   const [activityFilter, setActivityFilter] = useState<string>('all');
 
   // Storage state
-  const [currentPath, setCurrentPath] = useState(initialCache.currentPath ?? STORAGE_ROOT);
-  const [files, setFiles] = useState<FileEntry[]>(initialCache.files ?? []);
+  const [currentPath, setCurrentPath] = useState(STORAGE_ROOT);
+  const [files, setFiles] = useState<FileEntry[]>([]);
   const [fileSearch, setFileSearch] = useState('');
   const [loadingFiles, setLoadingFiles] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Gallery state
-  const [mediaItems, setMediaItems] = useState<MediaItem[]>(initialCache.mediaItems ?? []);
+  const [mediaItems, setMediaItems] = useState<MediaItem[]>([]);
   const [galleryLimit, setGalleryLimit] = useState(200);
   const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>('all');
   const [gallerySearch, setGallerySearch] = useState('');
@@ -218,47 +155,41 @@ export default function App() {
   } | null>(null);
 
   // Notifications state
-  const [notifications, setNotifications] = useState<PhoneNotification[]>(
-    initialCache.notifications ?? []
-  );
+  const [notifications, setNotifications] = useState<PhoneNotification[]>([]);
   const [notifSearch, setNotifSearch] = useState('');
 
   // Location state
-  const [location, setLocation] = useState<PhoneLocation | null>(initialCache.location ?? null);
+  const [location, setLocation] = useState<PhoneLocation | null>(null);
   const [loadingLocation, setLoadingLocation] = useState(false);
   const [liveLocation, setLiveLocation] = useState(true);
 
   // Call logs state
-  const [callLogs, setCallLogs] = useState<CallLogEntry[]>(initialCache.callLogs ?? []);
+  const [callLogs, setCallLogs] = useState<CallLogEntry[]>([]);
   const [callSearch, setCallSearch] = useState('');
   const [loadingCalls, setLoadingCalls] = useState(false);
 
   // SMS state
-  const [smsList, setSmsList] = useState<SmsEntry[]>(initialCache.smsList ?? []);
+  const [smsList, setSmsList] = useState<SmsEntry[]>([]);
   const [smsSearch, setSmsSearch] = useState('');
   const [smsTo, setSmsTo] = useState('');
   const [smsBody, setSmsBody] = useState('');
   const [loadingSms, setLoadingSms] = useState(false);
 
   // Contacts state
-  const [contacts, setContacts] = useState<ContactEntry[]>(initialCache.contacts ?? []);
+  const [contacts, setContacts] = useState<ContactEntry[]>([]);
   const [contactSearch, setContactSearch] = useState('');
   const [loadingContacts, setLoadingContacts] = useState(false);
 
   // Tools / Calendar / Apps state
-  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(
-    initialCache.calendarEvents ?? []
-  );
-  const [installedApps, setInstalledApps] = useState<InstalledApp[]>(
-    initialCache.installedApps ?? []
-  );
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
   const [clipText, setClipText] = useState('');
   const [openUrlInput, setOpenUrlInput] = useState('');
   const [isRinging, setIsRinging] = useState(false);
   const [isTorchBlinking, setIsTorchBlinking] = useState(false);
-  const [moduleHealth, setModuleHealth] = useState<Record<string, ModuleHealthEntry>>(
-    initialCache.moduleHealth ?? {}
-  );
+  const [phoneLocked, setPhoneLocked] = useState(false);
+  const [warningSpoken, setWarningSpoken] = useState(false);
+  const [moduleHealth, setModuleHealth] = useState<Record<string, ModuleHealthEntry>>({});
 
   const wsRef = useRef<WebSocket | null>(null);
   const e2eeKeyRef = useRef<CryptoKey | null>(null);
@@ -299,7 +230,6 @@ export default function App() {
       return;
     }
     setErrorMsg(null);
-    if (payload.type === 'start_camera') cameraFrameBufferRef.current = [];
     sendEncrypted(ws, { ...payload, requestId: createRequestId() });
   }, [sendEncrypted]);
 
@@ -353,7 +283,7 @@ export default function App() {
     sendCmd({ type: 'get_activity_logs' });
   }, [sendCmd]);
 
-  const playPcmChunk = useCallback((base64: string, sampleRate: number, trackedForSync = false) => {
+  const playPcmChunk = useCallback((base64: string, sampleRate: number) => {
     try {
       if (!audioCtxRef.current) {
         audioCtxRef.current = new AudioContext({ sampleRate });
@@ -380,92 +310,19 @@ export default function App() {
       audioBuf.copyToChannel(floatBuf, 0);
       const src = ctx.createBufferSource();
       src.buffer = audioBuf;
-      const gain = ctx.createGain();
-      src.connect(gain);
-      gain.connect(ctx.destination);
+      src.connect(ctx.destination);
 
       const now = ctx.currentTime;
       const earliestStart = now + 0.04;
       if (nextPlayTimeRef.current < earliestStart) {
         nextPlayTimeRef.current = earliestStart;
       }
-      const trackedSource = { source: src, gain };
-      if (trackedForSync) delayedAudioSourcesRef.current.add(trackedSource);
-      src.onended = () => delayedAudioSourcesRef.current.delete(trackedSource);
       src.start(nextPlayTimeRef.current);
       nextPlayTimeRef.current += audioBuf.duration;
     } catch {
       // Ignore audio decode glitches
     }
   }, []);
-
-  const cancelDelayedAudio = useCallback(() => {
-    const ctx = audioCtxRef.current;
-    const now = ctx?.currentTime ?? 0;
-    delayedAudioSourcesRef.current.forEach(({ source, gain }) => {
-      try {
-        gain.gain.cancelScheduledValues(now);
-        gain.gain.setValueAtTime(gain.gain.value, now);
-        gain.gain.linearRampToValueAtTime(0, now + 0.02);
-        source.stop(now + 0.025);
-      } catch {
-        // A source may have ended between the state change and cleanup.
-      }
-    });
-    delayedAudioSourcesRef.current.clear();
-    if (ctx) nextPlayTimeRef.current = ctx.currentTime + 0.04;
-  }, []);
-
-  useEffect(() => {
-    const shouldDelayAudio = activeTab === 'smooth-video' && cameraActive && micActive && smoothCameraBufferReady;
-    if (!shouldDelayAudio) {
-      setSmoothAudioSyncReady(false);
-      micPlaybackCursorRef.current = micChunkSequenceRef.current;
-      cancelDelayedAudio();
-      return;
-    }
-
-    cancelDelayedAudio();
-    setSmoothAudioSyncReady(false);
-    const chunks = micChunkBufferRef.current;
-    const targetTime = performance.now() - smoothVideoDelaySeconds * 1000;
-    let startIndex = -1;
-    for (let index = chunks.length - 1; index >= 0; index -= 1) {
-      if (chunks[index].receivedAt <= targetTime) {
-        startIndex = index;
-        break;
-      }
-    }
-    micPlaybackCursorRef.current = startIndex >= 0
-      ? chunks[startIndex].id - 1
-      : chunks.length > 0
-        ? chunks[0].id - 1
-        : micChunkSequenceRef.current;
-    lastAudioDrainAtRef.current = performance.now();
-    const playbackTimer = window.setInterval(() => {
-      const now = performance.now();
-      const dueTime = now - smoothVideoDelayRef.current * 1000;
-      const pending = micChunkBufferRef.current;
-      if (now - lastAudioDrainAtRef.current > 500) {
-        for (let index = pending.length - 1; index >= 0; index -= 1) {
-          if (pending[index].receivedAt <= dueTime) {
-            micPlaybackCursorRef.current = pending[index].id - 1;
-            break;
-          }
-        }
-      }
-      lastAudioDrainAtRef.current = now;
-      for (const chunk of pending) {
-        if (chunk.id <= micPlaybackCursorRef.current) continue;
-        if (chunk.receivedAt > dueTime) break;
-        micPlaybackCursorRef.current = chunk.id;
-        playPcmChunk(chunk.dataBase64, chunk.sampleRate, true);
-        setSmoothAudioSyncReady(true);
-      }
-    }, 10);
-
-    return () => window.clearInterval(playbackTimer);
-  }, [activeTab, cameraActive, micActive, smoothCameraBufferReady, smoothVideoDelaySeconds, cancelDelayedAudio, playPcmChunk]);
 
   const stopTalking = useCallback(() => {
     try {
@@ -489,6 +346,8 @@ export default function App() {
       talkCtxRef.current = null;
     }
     setTalkingToPhone(false);
+    setSpeakerConfirmed(false);
+    lastSpeakerAckAtRef.current = 0;
     sendCmd({ type: 'stop_speaker' });
   }, [sendCmd]);
 
@@ -569,6 +428,19 @@ export default function App() {
   }, [sendCmd, stopTalking]);
 
   useEffect(() => () => stopTalking(), [stopTalking]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (lastMicChunkAtRef.current > 0 && now - lastMicChunkAtRef.current > 2500) {
+        setMicConfirmed(false);
+      }
+      if (lastSpeakerAckAtRef.current > 0 && now - lastSpeakerAckAtRef.current > 2500) {
+        setSpeakerConfirmed(false);
+      }
+    }, 800);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const disconnect = useCallback(() => {
     stopTalking();
@@ -722,13 +594,19 @@ export default function App() {
               sendEncrypted(ws, { type: 'get_device_info', requestId: createRequestId() });
             } else {
               setDeviceInfo(null);
+              setCameraActive(false);
+              setMicActive(false);
+              setMicConfirmed(false);
+              setSpeakerConfirmed(false);
+              setScreenStreaming(false);
+              setIsRinging(false);
+              setIsTorchBlinking(false);
             }
             break;
           case 'device_info':
             setDeviceInfo(msg);
             setIsRinging(msg.isRinging);
             setShowSettings(false);
-            writeCache(deviceId.trim(), { deviceInfo: msg });
             break;
           case 'error':
             setRelayConnecting(false);
@@ -744,7 +622,6 @@ export default function App() {
             setCurrentPath(msg.path);
             setFiles(msg.entries);
             setLoadingFiles(false);
-            writeCache(deviceId.trim(), { currentPath: msg.path, files: msg.entries });
             break;
           case 'file_data':
             triggerBase64Download(msg.dataBase64, msg.name, msg.mimeType);
@@ -763,7 +640,6 @@ export default function App() {
                 thumbBase64: item.thumbBase64 ?? thumbMap.get(item.id),
               }));
               mergedForQueue = merged;
-              writeCache(deviceId.trim(), { mediaItems: merged.slice(0, 40) });
               return merged;
             });
             setLoadingGallery(false);
@@ -778,13 +654,11 @@ export default function App() {
           case 'media_data':
             if (msg.kind === 'thumb') {
               thumbInFlightRef.current = Math.max(0, thumbInFlightRef.current - 1);
-              setMediaItems((prev) => {
-                const next = prev.map((m) =>
+              setMediaItems((prev) =>
+                prev.map((m) =>
                   m.id === msg.id ? { ...m, thumbBase64: msg.dataBase64 } : m
-                );
-                writeCache(deviceId.trim(), { mediaItems: next.slice(0, 40) });
-                return next;
-              });
+                )
+              );
               pumpThumbQueue(ws);
             } else {
               setPreviewMedia({
@@ -797,14 +671,9 @@ export default function App() {
             break;
           case 'notifications_history':
             setNotifications(msg.items);
-            writeCache(deviceId.trim(), { notifications: msg.items });
             break;
           case 'notification_event':
-            setNotifications((prev) => {
-              const next = [msg.item, ...prev].slice(0, 200);
-              writeCache(deviceId.trim(), { notifications: next });
-              return next;
-            });
+            setNotifications((prev) => [msg.item, ...prev].slice(0, 200));
             break;
           case 'location_data': {
             const loc = {
@@ -816,32 +685,23 @@ export default function App() {
             };
             setLocation(loc);
             setLoadingLocation(false);
-            writeCache(deviceId.trim(), { location: loc });
             break;
           }
           case 'call_logs_history':
             setCallLogs(msg.items);
             setLoadingCalls(false);
-            writeCache(deviceId.trim(), { callLogs: msg.items });
             break;
           case 'call_log_event':
-            setCallLogs((prev) => {
-              const next = [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 200);
-              writeCache(deviceId.trim(), { callLogs: next });
-              return next;
-            });
+            setCallLogs((prev) =>
+              [msg.item, ...prev.filter((c) => c.id !== msg.item.id)].slice(0, 200)
+            );
             break;
           case 'sms_history':
             setSmsList(msg.items);
             setLoadingSms(false);
-            writeCache(deviceId.trim(), { smsList: msg.items });
             break;
           case 'sms_event':
-            setSmsList((prev) => {
-              const next = [msg.item, ...prev].slice(0, 200);
-              writeCache(deviceId.trim(), { smsList: next });
-              return next;
-            });
+            setSmsList((prev) => [msg.item, ...prev].slice(0, 200));
             break;
           case 'sms_sent_ack':
             if (msg.ok) {
@@ -862,15 +722,12 @@ export default function App() {
           case 'contacts_list':
             setContacts(msg.items);
             setLoadingContacts(false);
-            writeCache(deviceId.trim(), { contacts: msg.items });
             break;
           case 'calendar_list':
             setCalendarEvents(msg.items);
-            writeCache(deviceId.trim(), { calendarEvents: msg.items });
             break;
           case 'apps_list':
             setInstalledApps(msg.items);
-            writeCache(deviceId.trim(), { installedApps: msg.items });
             break;
           case 'ring_ack':
             setIsRinging(msg.ringing);
@@ -879,9 +736,11 @@ export default function App() {
             setIsTorchBlinking(msg.blinking);
             break;
           case 'speak_ack':
+            setWarningSpoken(true);
             setInfoMsg('Spoken warning played at max alarm volume');
             break;
           case 'lock_state':
+            setPhoneLocked(msg.locked);
             setInfoMsg(`Phone locked remotely (${msg.method || 'device_admin'})`);
             break;
           case 'intruder_photo':
@@ -897,45 +756,23 @@ export default function App() {
             setOpenUrlInput('');
             break;
           case 'camera_frame':
-            {
-              const receivedAt = performance.now();
-              cameraActiveRef.current = true;
-              const frames = cameraFrameBufferRef.current;
-              frames.push({
-                id: ++cameraFrameSequenceRef.current,
-                dataBase64: msg.dataBase64,
-                receivedAt,
-                facing: msg.facing,
-              });
-              while (frames.length && receivedAt - frames[0].receivedAt > 25_000) frames.shift();
-              if (frames.length > 180) frames.splice(0, frames.length - 180);
-              const spanSeconds = frames.length > 1
-                ? (frames[frames.length - 1].receivedAt - frames[0].receivedAt) / 1000
-                : 0;
-              const bufferReady = spanSeconds >= smoothVideoDelayRef.current;
-              smoothCameraBufferReadyRef.current = bufferReady;
-              setSmoothCameraBufferReady(bufferReady);
-            }
             setCameraFrame(msg.dataBase64);
             setCameraActive(true);
             break;
           case 'mic_chunk':
-            {
-              const receivedAt = performance.now();
-              const chunks = micChunkBufferRef.current;
-              chunks.push({
-                id: ++micChunkSequenceRef.current,
-                dataBase64: msg.dataBase64,
-                receivedAt,
-                sampleRate: msg.sampleRate,
-              });
-              while (chunks.length && receivedAt - chunks[0].receivedAt > 25_000) chunks.shift();
-              if (chunks.length > 1800) chunks.splice(0, chunks.length - 1800);
-              if (activeTabRef.current !== 'smooth-video' || !cameraActiveRef.current) {
-                playPcmChunk(msg.dataBase64, msg.sampleRate);
-              }
-            }
+            lastMicChunkAtRef.current = Date.now();
+            setMicConfirmed(true);
+            playPcmChunk(msg.dataBase64, msg.sampleRate);
             setMicActive(true);
+            break;
+          case 'speaker_state':
+            if (msg.active) {
+              lastSpeakerAckAtRef.current = Date.now();
+              setSpeakerConfirmed(true);
+            } else {
+              lastSpeakerAckAtRef.current = 0;
+              setSpeakerConfirmed(false);
+            }
             break;
           case 'screen_frame':
             setScreenFrame(msg.dataBase64);
@@ -946,36 +783,26 @@ export default function App() {
             setScreenStreaming(msg.active);
             break;
           case 'camera_state':
-            cameraActiveRef.current = msg.active;
             setCameraActive(msg.active);
             if (!msg.active) {
-              smoothCameraBufferReadyRef.current = false;
-              setSmoothCameraBufferReady(false);
               setCameraFrame(null);
-              cameraFrameBufferRef.current = [];
             }
             break;
           case 'mic_state':
             setMicActive(msg.active);
             if (!msg.active) {
-              micChunkBufferRef.current = [];
-              micPlaybackCursorRef.current = micChunkSequenceRef.current;
+              lastMicChunkAtRef.current = 0;
+              setMicConfirmed(false);
             }
             break;
           case 'activity_logs_history':
             setActivityLogs(msg.items);
-            writeCache(deviceId.trim(), { activityLogs: msg.items });
             break;
           case 'activity_event':
-            setActivityLogs((prev) => {
-              const next = [msg.item, ...prev].slice(0, 250);
-              writeCache(deviceId.trim(), { activityLogs: next });
-              return next;
-            });
+            setActivityLogs((prev) => [msg.item, ...prev].slice(0, 250));
             break;
           case 'module_health':
             setModuleHealth(msg.modules);
-            writeCache(deviceId.trim(), { moduleHealth: msg.modules });
             break;
           case 'store_cleared':
             setInfoMsg('Encrypted server vault cleared.');
@@ -1194,7 +1021,7 @@ export default function App() {
   const canCameraMic = deviceInfo ? deviceInfo.shareLevel !== 'basic' : false;
   const canScreen = deviceInfo?.shareLevel === 'high';
   const canTouch = deviceInfo?.shareLevel === 'high';
-  const immersiveTab = activeTab === 'camera' || activeTab === 'smooth-video' || activeTab === 'location' || activeTab === 'screen';
+  const immersiveTab = activeTab === 'camera' || activeTab === 'location' || activeTab === 'screen';
 
   const handleScreenMouseDown = (e: React.MouseEvent<HTMLImageElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1257,30 +1084,16 @@ export default function App() {
             deviceInfo={deviceInfo}
             cameraActive={cameraActive}
             micActive={micActive}
+            micConfirmed={micConfirmed}
             cameraFacing={cameraFacing}
             setCameraFacing={setCameraFacing}
             sendCmd={sendCmd}
             canCameraMic={canCameraMic}
             cameraFrame={cameraFrame}
             talkingToPhone={talkingToPhone}
+            speakerConfirmed={speakerConfirmed}
             onStartTalking={startTalking}
             onStopTalking={stopTalking}
-          />
-        );
-      case 'smooth-video':
-        return (
-          <SmoothVideoTab
-            cameraActive={cameraActive}
-            micActive={micActive}
-            cameraBufferReady={smoothCameraBufferReady}
-            audioSyncReady={smoothAudioSyncReady}
-            cameraFacing={cameraFacing}
-            setCameraFacing={setCameraFacing}
-            delaySeconds={smoothVideoDelaySeconds}
-            setDelaySeconds={setSmoothVideoDelaySeconds}
-            sendCmd={sendCmd}
-            canCameraMic={canCameraMic}
-            framesRef={cameraFrameBufferRef}
           />
         );
       case 'gallery':
@@ -1386,6 +1199,8 @@ export default function App() {
             deviceInfo={deviceInfo}
             isRinging={isRinging}
             isTorchBlinking={isTorchBlinking}
+            phoneLocked={phoneLocked}
+            warningSpoken={warningSpoken}
             sendCmd={sendCmd}
             moduleHealth={moduleHealth}
             clipText={clipText}
@@ -1439,6 +1254,19 @@ export default function App() {
                   <span className="dot" />
                   E2EE: AES-256-GCM
                 </span>
+              )}
+              {deviceOnline && (
+                (loadingFiles || loadingGallery || loadingLocation || loadingCalls || loadingSms || loadingContacts) ? (
+                  <span className="pill warn">
+                    <span className="dot" />
+                    Waiting for response...
+                  </span>
+                ) : (
+                  <span className="pill ok">
+                    <span className="dot" />
+                    Live Sync
+                  </span>
+                )
               )}
               {brokenModules.length > 0 && (
                 <button
@@ -1569,8 +1397,8 @@ export default function App() {
             <div className="message-banner connection-banner" role="status">
               <span>
                 {relayConnected
-                  ? 'Phone is offline. Cached information is shown while the phone reconnects.'
-                  : 'Not connected to the relay. Cached information is shown; connect to your relay to go live.'}
+                  ? 'Waiting for phone to come online — live data will appear once connected.'
+                  : 'Not connected to the relay. Connect to view live phone data.'}
               </span>
             </div>
           )}

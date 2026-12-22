@@ -6,12 +6,14 @@ interface Props {
   deviceInfo: DeviceInfo | null;
   cameraActive: boolean;
   micActive: boolean;
+  micConfirmed: boolean;
   cameraFacing: 'back' | 'front';
   setCameraFacing: React.Dispatch<React.SetStateAction<'back' | 'front'>>;
   sendCmd: (payload: Record<string, unknown>) => void;
   canCameraMic: boolean;
   cameraFrame: string | null;
   talkingToPhone: boolean;
+  speakerConfirmed: boolean;
   onStartTalking: () => void;
   onStopTalking: () => void;
 }
@@ -29,12 +31,14 @@ export default function CameraTab({
   deviceInfo,
   cameraActive,
   micActive,
+  micConfirmed,
   cameraFacing,
   setCameraFacing,
   sendCmd,
   canCameraMic,
   cameraFrame,
   talkingToPhone,
+  speakerConfirmed,
   onStartTalking,
   onStopTalking,
 }: Props) {
@@ -104,18 +108,22 @@ export default function CameraTab({
           Live Camera &amp; Microphone ({deviceInfo?.shareLevel.toUpperCase() || 'BASIC'})
         </h2>
         <div className="status-group">
-          <span className={`pill ${cameraActive ? 'ok' : ''}`}>
+          <span className={`pill ${cameraActive && cameraFrame ? 'ok' : cameraActive ? 'warn' : ''}`}>
             <span className="dot" />
-            Camera: {cameraActive ? 'LIVE' : 'OFF'}
+            Camera: {cameraActive && cameraFrame ? 'LIVE' : cameraActive ? 'Waiting for response...' : 'OFF'}
           </span>
-          <span className={`pill ${micActive ? 'ok' : ''}`}>
+          <span className={`pill ${micActive && micConfirmed ? 'ok' : micActive ? 'warn' : ''}`}>
             <span className="dot" />
-            <span className="camera-mic-desktop">Mic: {micActive ? 'LIVE' : 'OFF'}</span>
-            <span className="camera-mic-phone">Microphone: {micActive ? 'LIVE' : 'OFF'}</span>
+            <span className="camera-mic-desktop">
+              Mic: {micActive && micConfirmed ? 'LIVE' : micActive ? 'Waiting for response...' : 'OFF'}
+            </span>
+            <span className="camera-mic-phone">
+              Microphone: {micActive && micConfirmed ? 'LIVE' : micActive ? 'Waiting...' : 'OFF'}
+            </span>
           </span>
-          <span className={`pill ${talkingToPhone ? 'ok' : ''}`}>
+          <span className={`pill ${talkingToPhone && speakerConfirmed ? 'ok' : talkingToPhone ? 'warn' : ''}`}>
             <span className="dot" />
-            Speaker: {talkingToPhone ? 'LIVE' : 'OFF'}
+            Speaker: {talkingToPhone && speakerConfirmed ? 'LIVE (Playing on phone)' : talkingToPhone ? 'Waiting for response...' : 'OFF'}
           </span>
         </div>
       </div>

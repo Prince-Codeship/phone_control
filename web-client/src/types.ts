@@ -152,6 +152,7 @@ export type ServerMessage =
   | { type: 'mic_chunk'; dataBase64: string; sampleRate: number }
   | { type: 'camera_state'; active: boolean; facing?: string }
   | { type: 'mic_state'; active: boolean }
+  | { type: 'speaker_state'; active: boolean }
   | { type: 'activity_logs_history'; items: ActivityLogEntry[] }
   | { type: 'activity_event'; item: ActivityLogEntry }
   | { type: 'module_health'; modules: Record<string, ModuleHealthEntry> }
