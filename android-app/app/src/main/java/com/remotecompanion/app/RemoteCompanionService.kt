@@ -487,7 +487,7 @@ class RemoteCompanionService : Service() {
                     put("token", relayAuthToken)
                 }
                 safeSend(auth.toString(), encrypt = false)
-                updateStatus("Connected ($shareLevel • E2EE) • $deviceId")
+                updateStatus("Connected ($shareLevel)")
             }
 
             override fun onMessage(ws: WebSocket, text: String) {
